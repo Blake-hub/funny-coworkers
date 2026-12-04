@@ -2,27 +2,41 @@ package com.blake.pmis.service;
 
 import com.blake.pmis.dto.CreateIssueDTO;
 import com.blake.pmis.dto.IssueDTO;
+import com.blake.pmis.dto.IssueKeyResolutionDTO;
 import com.blake.pmis.dto.UpdateIssueDTO;
 import com.blake.pmis.entity.Issue;
+import com.blake.pmis.entity.IssueKey;
 import com.blake.pmis.entity.Project;
+import com.blake.pmis.entity.ProjectTeam;
 import com.blake.pmis.entity.Team;
 import com.blake.pmis.entity.TeamMember;
 import com.blake.pmis.entity.User;
 import com.blake.pmis.entity.enumeration.Role;
+import com.blake.pmis.exception.TeamProjectConflictException;
+import com.blake.pmis.repository.IssueCommentRepository;
+import com.blake.pmis.repository.IssueFollowerRepository;
+import com.blake.pmis.repository.IssueKeyRepository;
+import com.blake.pmis.repository.IssueMentionRepository;
 import com.blake.pmis.repository.IssueRepository;
 import com.blake.pmis.repository.ProjectRepository;
+import com.blake.pmis.repository.ProjectTeamRepository;
 import com.blake.pmis.repository.TeamIssueCounterRepository;
 import com.blake.pmis.repository.TeamMemberRepository;
 import com.blake.pmis.repository.TeamRepository;
 import com.blake.pmis.repository.UserRepository;
 import com.blake.pmis.entity.TeamIssueCounter;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
+import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 @Service
@@ -35,6 +49,17 @@ public class IssueService {
     private final UserRepository userRepository;
     private final TeamMemberRepository teamMemberRepository;
     private final TeamIssueCounterRepository teamIssueCounterRepository;
+    private final IssueKeyRepository issueKeyRepository;
+    private final ProjectTeamRepository projectTeamRepository;
+    private final UserPreferenceService userPreferenceService;
+    private final IssueCommentRepository issueCommentRepository;
+    private final IssueFollowerRepository issueFollowerRepository;
+    private final IssueMentionRepository issueMentionRepository;
+    private final IssueEngagementService issueEngagementService;
+
+    private static final String ACTION_ADD_TEAM = "ADD_TEAM_TO_PROJECT";
+    private static final String ACTION_DETACH_PROJECT = "DETACH_PROJECT";
+    private static final String ACTION_MOVE_TO_PROJECT_TEAM = "MOVE_TO_PROJECT_TEAM";
 
     @Transactional(readOnly = true)
     public List<IssueDTO> getIssuesByProject(Long projectId) {
@@ -45,6 +70,41 @@ public class IssueService {
             issues = issueRepository.findAll();
         }
         return issues.stream()
+                .map(this::convertToDTO)
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * Personal scope: assigned to me ∪ created by me ∪ followed by me ∪
+     * mentioned in a description/comment ∪ commented by me. Deduplicated and
+     * ordered by last update, newest first.
+     */
+    @Transactional(readOnly = true)
+    public List<IssueDTO> getMyIssues(Long userId) {
+        java.util.Map<Long, Issue> merged = new java.util.LinkedHashMap<>();
+        issueRepository.findByAssigneeIdOrReporterIdOrderByUpdatedAtDesc(userId, userId)
+                .forEach(issue -> merged.put(issue.getId(), issue));
+
+        List<Long> relatedIds = new ArrayList<>();
+        relatedIds.addAll(issueFollowerRepository.findIssueIdsByUserId(userId));
+        relatedIds.addAll(issueMentionRepository.findIssueIdsByUserId(userId));
+        relatedIds.addAll(issueCommentRepository.findIssueIdsByUserId(userId));
+        for (Long issueId : relatedIds) {
+            if (!merged.containsKey(issueId)) {
+                issueRepository.findById(issueId).ifPresent(issue -> merged.put(issue.getId(), issue));
+            }
+        }
+
+        return merged.values().stream()
+                .sorted(Comparator.comparing(Issue::getUpdatedAt,
+                        Comparator.nullsLast(Comparator.reverseOrder())))
+                .map(this::convertToDTO)
+                .collect(Collectors.toList());
+    }
+
+    @Transactional(readOnly = true)
+    public List<IssueDTO> getIssuesByTeam(Long teamId) {
+        return issueRepository.findByTeamIdOrderByStatusIdAscSortOrderAsc(teamId).stream()
                 .map(this::convertToDTO)
                 .collect(Collectors.toList());
     }
@@ -83,6 +143,22 @@ public class IssueService {
     }
 
     @Transactional(readOnly = true)
+    public IssueKeyResolutionDTO resolveIssueKey(String identifier, Integer number) {
+        String normalized = identifier == null ? "" : identifier.trim().toUpperCase();
+        IssueKey key = issueKeyRepository.findByIdentifierAndNumber(normalized, number)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Issue key not found"));
+        Issue issue = issueRepository.findById(key.getIssueId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Issue not found"));
+        IssueKey currentKey = issueKeyRepository.findByIssueIdAndIsCurrentTrue(issue.getId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Issue key not found"));
+        return IssueKeyResolutionDTO.builder()
+                .issueId(issue.getId())
+                .currentKey(currentKey.getIdentifier() + "-" + currentKey.getNumber())
+                .current(Boolean.TRUE.equals(key.getIsCurrent()))
+                .build();
+    }
+
+    @Transactional(readOnly = true)
     public IssueDTO getIssue(Long id) {
         Issue issue = issueRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Issue not found with id: " + id));
@@ -90,26 +166,32 @@ public class IssueService {
     }
 
     @Transactional
-    public IssueDTO createIssue(CreateIssueDTO dto) {
+    public IssueDTO createIssue(CreateIssueDTO dto, User currentUser) {
+        if (dto.getTeamId() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Team is required");
+        }
+        Team team = teamRepository.findById(dto.getTeamId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Team not found with id: " + dto.getTeamId()));
+
+        Project project = null;
+        if (dto.getProjectId() != null) {
+            project = projectRepository.findById(dto.getProjectId())
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                            "Project not found with id: " + dto.getProjectId()));
+            project = resolveProjectConflict(project, team, dto.getConflictResolution(),
+                    List.of(ACTION_ADD_TEAM, ACTION_DETACH_PROJECT), currentUser);
+        }
+
         Issue issue = Issue.builder()
                 .title(dto.getTitle())
                 .description(dto.getDescription())
                 .statusId(dto.getStatusId() != null ? dto.getStatusId() : 1)
                 .priorityId(dto.getPriorityId())
+                .project(project)
                 .build();
 
-        if (dto.getProjectId() != null) {
-            Project project = projectRepository.findById(dto.getProjectId())
-                    .orElseThrow(() -> new RuntimeException("Project not found with id: " + dto.getProjectId()));
-            issue.setProject(project);
-        }
-
-        Team team = null;
-        if (dto.getTeamId() != null) {
-            team = teamRepository.findById(dto.getTeamId())
-                    .orElseThrow(() -> new RuntimeException("Team not found with id: " + dto.getTeamId()));
-            issue.setTeam(team);
-        }
+        assignIssueKey(issue, team);
 
         if (dto.getAssigneeId() != null) {
             User assignee = userRepository.findById(dto.getAssigneeId())
@@ -123,39 +205,98 @@ public class IssueService {
             issue.setReporter(reporter);
         }
 
-        if (team != null) {
-            final Long teamId = team.getId();
-            TeamIssueCounter counter = teamIssueCounterRepository.findByTeamIdWithLock(teamId)
-                    .orElseGet(() -> {
-                        TeamIssueCounter newCounter = TeamIssueCounter.builder()
-                                .teamId(teamId)
-                                .nextIssueNumber(1)
-                                .build();
-                        return teamIssueCounterRepository.save(newCounter);
-                    });
-            
-            issue.setTeamIssueNumber(counter.getNextIssueNumber());
-            counter.setNextIssueNumber(counter.getNextIssueNumber() + 1);
-            teamIssueCounterRepository.save(counter);
-        }
-
         Integer maxSortOrder = issueRepository.findMaxSortOrderByStatusId(issue.getStatusId()).orElse(-1);
         issue.setSortOrder(maxSortOrder + 1);
 
         Issue saved = issueRepository.save(issue);
+
+        issueKeyRepository.save(IssueKey.builder()
+                .issueId(saved.getId())
+                .teamId(team.getId())
+                .identifier(saved.getTeamIdentifierSnapshot())
+                .number(saved.getTeamIssueNumber())
+                .isCurrent(true)
+                .validFrom(LocalDateTime.now())
+                .reason("CREATE")
+                .build());
+
+        if (currentUser != null) {
+            userPreferenceService.recordLastTeam(currentUser.getId(), team.getId());
+        }
+
+        issueEngagementService.syncDescriptionMentions(saved.getId(), saved.getDescription());
+        if (currentUser != null) {
+            issueEngagementService.autoFollow(saved.getId(), currentUser.getId());
+        }
+        if (saved.getReporter() != null) {
+            issueEngagementService.autoFollow(saved.getId(), saved.getReporter().getId());
+        }
+        if (saved.getAssignee() != null) {
+            issueEngagementService.autoFollow(saved.getId(), saved.getAssignee().getId());
+        }
+
         return convertToDTO(saved);
     }
 
     @Transactional
-    public IssueDTO updateIssue(Long id, UpdateIssueDTO dto) {
+    public IssueDTO updateIssue(Long id, UpdateIssueDTO dto, User currentUser) {
         Issue issue = issueRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Issue not found with id: " + id));
+
+        boolean teamProvided = dto.getTeamId() != null;
+        boolean projectProvided = dto.getProjectId() != null;
+        boolean assignmentChange = teamProvided || projectProvided;
+
+        Team previousTeam = issue.getTeam();
+        Team finalTeam = previousTeam;
+        Project finalProject = issue.getProject();
+
+        if (assignmentChange) {
+            assertCanModifyAssignment(issue, currentUser);
+
+            if (teamProvided) {
+                finalTeam = teamRepository.findById(dto.getTeamId())
+                        .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                                "Team not found with id: " + dto.getTeamId()));
+            }
+            if (projectProvided) {
+                finalProject = dto.getProjectId() == 0
+                        ? null
+                        : projectRepository.findById(dto.getProjectId())
+                                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                                        "Project not found with id: " + dto.getProjectId()));
+            }
+
+            if (finalProject != null && !projectHasTeam(finalProject, finalTeam.getId())) {
+                List<String> allowedActions = projectProvided
+                        ? List.of(ACTION_ADD_TEAM, ACTION_MOVE_TO_PROJECT_TEAM)
+                        : List.of(ACTION_ADD_TEAM, ACTION_DETACH_PROJECT);
+                finalProject = resolveProjectConflict(finalProject, finalTeam, dto.getConflictResolution(),
+                        allowedActions, currentUser);
+                if (ACTION_MOVE_TO_PROJECT_TEAM.equals(dto.getConflictResolution())
+                        && projectProvided && dto.getProjectId() != 0) {
+                    // Moving to the target project's primary team changes the issue team as well.
+                    Team primaryTeam = resolvePrimaryTeam(finalProject);
+                    if (primaryTeam != null) {
+                        finalTeam = primaryTeam;
+                    }
+                }
+            }
+
+            if (previousTeam != null && !Objects.equals(previousTeam.getId(), finalTeam.getId())) {
+                changeIssueTeam(issue, finalTeam);
+            }
+            issue.setTeam(finalTeam);
+            issue.setProject(finalProject);
+        }
 
         if (dto.getTitle() != null) {
             issue.setTitle(dto.getTitle());
         }
+        boolean descriptionChanged = false;
         if (dto.getDescription() != null) {
             issue.setDescription(dto.getDescription());
+            descriptionChanged = true;
         }
         if (dto.getStatusId() != null) {
             issue.setStatusId(dto.getStatusId());
@@ -168,17 +309,14 @@ public class IssueService {
         if (dto.getPriorityId() != null) {
             issue.setPriorityId(dto.getPriorityId());
         }
-        if (dto.getProjectId() != null) {
-            if (dto.getProjectId() == 0) {
-                issue.setProject(null);
-            } else {
-                Project project = projectRepository.findById(dto.getProjectId())
-                        .orElseThrow(() -> new RuntimeException("Project not found with id: " + dto.getProjectId()));
-                issue.setProject(project);
-            }
-        }
 
         Issue saved = issueRepository.save(issue);
+        if (descriptionChanged) {
+            issueEngagementService.syncDescriptionMentions(saved.getId(), saved.getDescription());
+        }
+        if (dto.getAssigneeId() != null) {
+            issueEngagementService.autoFollow(saved.getId(), dto.getAssigneeId());
+        }
         return convertToDTO(saved);
     }
 
@@ -217,12 +355,136 @@ public class IssueService {
         return convertToDTO(saved);
     }
 
+    /**
+     * Resolves the team/project mismatch. Returns the project that should be kept
+     * (null when the caller chose to detach the project).
+     */
+    private Project resolveProjectConflict(Project project, Team team, String resolution,
+                                           List<String> allowedActions, User currentUser) {
+        if (project == null || projectHasTeam(project, team.getId())) {
+            return project;
+        }
+        if (ACTION_ADD_TEAM.equals(resolution)) {
+            linkTeamToProject(project.getId(), team.getId(), currentUser);
+            return project;
+        }
+        if (ACTION_DETACH_PROJECT.equals(resolution) && allowedActions.contains(ACTION_DETACH_PROJECT)) {
+            return null;
+        }
+        if (ACTION_MOVE_TO_PROJECT_TEAM.equals(resolution) && allowedActions.contains(ACTION_MOVE_TO_PROJECT_TEAM)) {
+            return project;
+        }
+        throw new TeamProjectConflictException(projectTeamIds(project), allowedActions);
+    }
+
+    private boolean projectHasTeam(Project project, Long teamId) {
+        List<ProjectTeam> links = projectTeamRepository.findByProjectId(project.getId());
+        if (links.isEmpty()) {
+            return Objects.equals(project.getTeamId(), teamId);
+        }
+        return links.stream().anyMatch(link -> Objects.equals(link.getTeamId(), teamId));
+    }
+
+    private List<Long> projectTeamIds(Project project) {
+        List<Long> teamIds = projectTeamRepository.findByProjectId(project.getId()).stream()
+                .map(ProjectTeam::getTeamId)
+                .collect(Collectors.toList());
+        if (teamIds.isEmpty() && project.getTeamId() != null) {
+            teamIds.add(project.getTeamId());
+        }
+        return teamIds;
+    }
+
+    private void linkTeamToProject(Long projectId, Long teamId, User currentUser) {
+        if (projectTeamRepository.existsByProjectIdAndTeamId(projectId, teamId)) {
+            return;
+        }
+        projectTeamRepository.save(ProjectTeam.builder()
+                .projectId(projectId)
+                .teamId(teamId)
+                .primaryFlag(false)
+                .addedBy(currentUser != null ? currentUser.getId() : null)
+                .build());
+    }
+
+    private Team resolvePrimaryTeam(Project project) {
+        return projectTeamRepository.findByProjectIdAndPrimaryFlagTrue(project.getId())
+                .map(link -> teamRepository.findById(link.getTeamId()).orElse(null))
+                .orElseGet(() -> project.getTeamId() != null
+                        ? teamRepository.findById(project.getTeamId()).orElse(null)
+                        : null);
+    }
+
+    private void assertCanModifyAssignment(Issue issue, User user) {
+        if (user == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication required");
+        }
+        if (Role.ADMIN.equals(user.getRole())) {
+            return;
+        }
+        if (issue.getReporter() != null && user.getId().equals(issue.getReporter().getId())) {
+            return;
+        }
+        if (issue.getTeam() != null
+                && teamRepository.existsByIdAndOwnerId(issue.getTeam().getId(), user.getId())) {
+            return;
+        }
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                "You are not allowed to change the team or project of this issue");
+    }
+
+    /**
+     * Moves the issue to a new team: closes the current key, allocates a new
+     * number/snapshot and records the history entry in the same transaction.
+     */
+    private void changeIssueTeam(Issue issue, Team newTeam) {
+        issueKeyRepository.findByIssueIdAndIsCurrentTrue(issue.getId()).ifPresent(old -> {
+            old.setIsCurrent(false);
+            old.setValidTo(LocalDateTime.now());
+            issueKeyRepository.save(old);
+        });
+        assignIssueKey(issue, newTeam);
+        issueKeyRepository.save(IssueKey.builder()
+                .issueId(issue.getId())
+                .teamId(newTeam.getId())
+                .identifier(issue.getTeamIdentifierSnapshot())
+                .number(issue.getTeamIssueNumber())
+                .isCurrent(true)
+                .validFrom(LocalDateTime.now())
+                .reason("TEAM_CHANGE")
+                .build());
+    }
+
+    /**
+     * Allocates the next number for the team and snapshots the team identifier.
+     * Historical keys are skipped so old human-readable URLs stay unambiguous.
+     */
+    private void assignIssueKey(Issue issue, Team team) {
+        String identifier = team.getIdentifier().toUpperCase();
+        TeamIssueCounter counter = teamIssueCounterRepository.findByTeamIdWithLock(team.getId())
+                .orElseThrow(() -> new IllegalStateException("Issue counter missing for team " + team.getId()));
+
+        int number = counter.getNextIssueNumber();
+        while (issueKeyRepository.existsByIdentifierAndNumber(identifier, number)) {
+            number++;
+        }
+
+        issue.setTeam(team);
+        issue.setTeamIdentifierSnapshot(identifier);
+        issue.setTeamIssueNumber(number);
+
+        counter.setNextIssueNumber(number + 1);
+        teamIssueCounterRepository.save(counter);
+    }
+
     private IssueDTO convertToDTO(Issue entity) {
         return IssueDTO.builder()
                 .id(entity.getId())
                 .projectId(entity.getProject() != null ? entity.getProject().getId() : null)
                 .teamId(entity.getTeam() != null ? entity.getTeam().getId() : null)
-                .teamIdentifier(entity.getTeam() != null ? entity.getTeam().getIdentifier() : null)
+                .teamIdentifier(entity.getTeamIdentifierSnapshot() != null
+                        ? entity.getTeamIdentifierSnapshot()
+                        : (entity.getTeam() != null ? entity.getTeam().getIdentifier() : null))
                 .teamIssueNumber(entity.getTeamIssueNumber())
                 .title(entity.getTitle())
                 .description(entity.getDescription())

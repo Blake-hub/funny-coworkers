@@ -26,8 +26,8 @@ public class Issue {
     @JoinColumn(name = "project_id")
     private Project project;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "team_id")
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "team_id", nullable = false)
     private Team team;
 
     @Column(nullable = false)
@@ -55,8 +55,15 @@ public class Issue {
     @Column(name = "priority_id")
     private Integer priorityId;
 
-    @Column(name = "team_issue_number")
+    @Column(name = "team_issue_number", nullable = false)
     private Integer teamIssueNumber;
+
+    @Column(name = "team_identifier_snapshot", nullable = false, length = 50)
+    private String teamIdentifierSnapshot;
+
+    @Version
+    @Column(nullable = false)
+    private Integer version;
 
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)

@@ -46,11 +46,16 @@ export default function Login({ reason }: LoginProps) {
     ? { type: REASON_TYPE[reason] || 'info', text: t(REASON_KEY[reason] || 'login.reasonNotLoggedIn') }
     : null;
 
+  const redirect = router.query.redirect as string | undefined;
+  const redirectTarget = redirect && redirect.startsWith('/') && !redirect.startsWith('//')
+    ? redirect
+    : '/';
+
   useEffect(() => {
     if (isAuthenticated) {
-      router.push('/');
+      router.push(redirectTarget);
     }
-  }, [isAuthenticated, router]);
+  }, [isAuthenticated, router, redirectTarget]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -65,7 +70,7 @@ export default function Login({ reason }: LoginProps) {
 
     const result = await login(email, password);
     if (result.success) {
-      router.push('/');
+      router.push(redirectTarget);
     } else {
       setError(result.error || t('login.invalidCredentials'));
     }

@@ -18,4 +18,5 @@ public class CreateIssueDTO {
     private Long assigneeId;
     private Long reporterId;
     private Integer priorityId;
+    private String conflictResolution;
 }

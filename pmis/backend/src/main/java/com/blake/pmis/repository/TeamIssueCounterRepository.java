@@ -13,6 +13,8 @@ import java.util.Optional;
 @Repository
 public interface TeamIssueCounterRepository extends JpaRepository<TeamIssueCounter, Long> {
     Optional<TeamIssueCounter> findByTeamId(Long teamId);
+
+    void deleteByTeamId(Long teamId);
     
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT t FROM TeamIssueCounter t WHERE t.teamId = :teamId")

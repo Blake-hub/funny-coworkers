@@ -44,6 +44,8 @@ public class ProjectDTO {
 
     private String leaderName;
 
+    private Long createdBy;
+
     private LocalDate startDate;
 
     private LocalDate endDate;
@@ -56,6 +58,10 @@ public class ProjectDTO {
     private Integer issueCount;
 
     private Integer openIssues;
+
+    private List<Long> teamIds;
+
+    private Long primaryTeamId;
 
     private List<LabelDTO> labels;
 

@@ -3,6 +3,35 @@
 // To connect directly to backend (e.g. SSR or special cases), set NEXT_PUBLIC_API_URL=http://host:8080/api
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || '/api';
 
+export class ApiError extends Error {
+  status: number;
+  data: unknown;
+
+  constructor(message: string, status: number, data: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.data = data;
+  }
+}
+
+export type ConflictResolution = 'ADD_TEAM_TO_PROJECT' | 'DETACH_PROJECT' | 'MOVE_TO_PROJECT_TEAM';
+
+export interface TeamProjectConflictData {
+  code: 'TEAM_PROJECT_CONFLICT';
+  projectTeamIds: number[];
+  allowedActions: ConflictResolution[];
+}
+
+export function isTeamProjectConflict(
+  error: unknown
+): error is ApiError & { data: TeamProjectConflictData } {
+  if (!(error instanceof ApiError) || error.status !== 409 || !error.data) {
+    return false;
+  }
+  return (error.data as { code?: string }).code === 'TEAM_PROJECT_CONFLICT';
+}
+
 interface LoginData {
   email: string;
   password: string;
@@ -116,26 +145,27 @@ export async function fetchApi<T>(endpoint: string, options: RequestInit = {}, t
     const response = await fetch(url, config);
 
     if (!response.ok) {
-      let errorMessage = null;
+      let errorData: unknown = null;
       try {
-        const errorData = await response.json();
-        if (errorData.message || errorData.error) {
-          errorMessage = errorData.message || errorData.error;
-        }
+        errorData = await response.json();
       } catch (e) {
+        errorData = null;
       }
+
+      const payload = errorData as { message?: string; error?: string } | null;
+      const errorMessage = payload?.message || payload?.error || null;
 
       if (response.status === 400) {
-        throw new Error(errorMessage || 'Invalid input data');
+        throw new ApiError(errorMessage || 'Invalid input data', response.status, errorData);
       } else if (response.status === 401) {
-        throw new Error(errorMessage || 'Unauthorized access');
+        throw new ApiError(errorMessage || 'Unauthorized access', response.status, errorData);
       } else if (response.status === 403) {
-        throw new Error(errorMessage || 'Access denied: You don\'t have permission to perform this action');
+        throw new ApiError(errorMessage || 'Access denied: You don\'t have permission to perform this action', response.status, errorData);
       } else if (response.status === 409) {
-        throw new Error(errorMessage || 'Resource already exists');
+        throw new ApiError(errorMessage || 'Resource already exists', response.status, errorData);
       }
 
-      throw new Error(errorMessage || `API error: ${response.status} ${response.statusText}`);
+      throw new ApiError(errorMessage || `API error: ${response.status} ${response.statusText}`, response.status, errorData);
     }
 
     if (response.status === 204) {
@@ -200,6 +230,10 @@ export const authApi = {
   },
 };
 
+export interface UserPreferencesResponse {
+  lastTeamId: number | null;
+}
+
 export const userApi = {
   getAllUsers: async (): Promise<UserResponse[]> => {
     return fetchApi<UserResponse[]>('/users');
@@ -207,6 +241,17 @@ export const userApi = {
 
   getUserById: async (id: number): Promise<UserResponse> => {
     return fetchApi<UserResponse>(`/users/${id}`);
+  },
+
+  getMyPreferences: async (): Promise<UserPreferencesResponse> => {
+    return fetchApi<UserPreferencesResponse>('/users/me/preferences');
+  },
+
+  updateLastTeam: async (teamId: number): Promise<UserPreferencesResponse> => {
+    return fetchApi<UserPreferencesResponse>('/users/me/preferences/last-team', {
+      method: 'PUT',
+      body: JSON.stringify({ teamId }),
+    });
   },
 
   createUser: async (userData: { 
@@ -372,12 +417,15 @@ export interface ProjectResponse {
   priorityLabel: string;
   leaderId: number;
   leaderName: string;
+  createdBy?: number | null;
   startDate: string | null;
   endDate: string | null;
   progress: number;
   memberCount: number;
   issueCount: number;
   openIssues: number;
+  teamIds: number[];
+  primaryTeamId: number | null;
   labels: LabelResponse[];
   milestones: MilestoneResponse[];
   createdAt: string;
@@ -391,7 +439,9 @@ export interface CreateProjectRequest {
   status: number;
   priority: number;
   leaderId: number;
-  teamId: number;
+  teamId?: number;
+  teamIds?: number[];
+  primaryTeamId?: number;
   memberIds?: number[];
   startDate?: string;
   endDate?: string;
@@ -404,12 +454,46 @@ export const projectApi = {
     return fetchApi<ProjectResponse[]>('/projects');
   },
 
-  getProjectsForUser: async (userId: number): Promise<ProjectResponse[]> => {
-    return fetchApi<ProjectResponse[]>(`/projects/user/${userId}`);
+  /** Personal scope: projects I lead, created, or am a member of. */
+  getMyProjects: async (): Promise<ProjectResponse[]> => {
+    return fetchApi<ProjectResponse[]>('/projects?scope=mine');
+  },
+
+  /** Projects visible to me through the teams I belong to / own. */
+  getAccessibleProjects: async (): Promise<ProjectResponse[]> => {
+    return fetchApi<ProjectResponse[]>('/projects/accessible');
+  },
+
+  getProjectsByTeam: async (teamId: number): Promise<ProjectResponse[]> => {
+    return fetchApi<ProjectResponse[]>(`/projects?scope=team&teamId=${teamId}`);
   },
 
   getProjectById: async (id: number): Promise<ProjectResponse> => {
     return fetchApi<ProjectResponse>(`/projects/${id}`);
+  },
+
+  getProjectTeams: async (projectId: number): Promise<TeamResponse[]> => {
+    return fetchApi<TeamResponse[]>(`/projects/${projectId}/teams`);
+  },
+
+  addProjectTeam: async (projectId: number, teamId: number, makePrimary?: boolean): Promise<ProjectResponse> => {
+    return fetchApi<ProjectResponse>(`/projects/${projectId}/teams`, {
+      method: 'POST',
+      body: JSON.stringify({ teamId, makePrimary }),
+    });
+  },
+
+  removeProjectTeam: async (projectId: number, teamId: number): Promise<void> => {
+    return fetchApi<void>(`/projects/${projectId}/teams/${teamId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  setPrimaryTeam: async (projectId: number, teamId: number): Promise<ProjectResponse> => {
+    return fetchApi<ProjectResponse>(`/projects/${projectId}/primary-team`, {
+      method: 'PUT',
+      body: JSON.stringify({ teamId }),
+    });
   },
 
   createProject: async (projectData: CreateProjectRequest): Promise<ProjectResponse> => {
@@ -569,6 +653,21 @@ export interface IssueStatusResponse {
   isActive: boolean;
 }
 
+export interface IssueCommentResponse {
+  id: number;
+  issueId: number;
+  userId: number;
+  userName: string | null;
+  content: string;
+  mentionIds: number[];
+  createdAt: string;
+}
+
+export interface IssueFollowStatus {
+  following: boolean;
+  followerCount: number;
+}
+
 export interface CreateIssueRequest {
   projectId?: number;
   teamId?: number;
@@ -578,6 +677,7 @@ export interface CreateIssueRequest {
   assigneeId?: number;
   reporterId?: number;
   priorityId?: number;
+  conflictResolution?: ConflictResolution;
 }
 
 export interface UpdateIssueRequest {
@@ -587,6 +687,8 @@ export interface UpdateIssueRequest {
   assigneeId?: number;
   priorityId?: number;
   projectId?: number;
+  teamId?: number;
+  conflictResolution?: ConflictResolution;
 }
 
 export const issueApi = {
@@ -595,12 +697,39 @@ export const issueApi = {
     return fetchApi<IssueResponse[]>(endpoint);
   },
 
-  getIssuesForUser: async (userId: number): Promise<IssueResponse[]> => {
-    return fetchApi<IssueResponse[]>(`/issues/user/${userId}`);
+  getMyIssues: async (): Promise<IssueResponse[]> => {
+    return fetchApi<IssueResponse[]>('/issues?scope=mine');
+  },
+
+  getIssuesByTeam: async (teamId: number): Promise<IssueResponse[]> => {
+    return fetchApi<IssueResponse[]>(`/issues?teamId=${teamId}`);
   },
 
   getIssueById: async (id: number): Promise<IssueResponse> => {
     return fetchApi<IssueResponse>(`/issues/${id}`);
+  },
+
+  getIssueComments: async (id: number): Promise<IssueCommentResponse[]> => {
+    return fetchApi<IssueCommentResponse[]>(`/issues/${id}/comments`);
+  },
+
+  createIssueComment: async (id: number, content: string): Promise<IssueCommentResponse> => {
+    return fetchApi<IssueCommentResponse>(`/issues/${id}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ content }),
+    });
+  },
+
+  getIssueFollowStatus: async (id: number): Promise<IssueFollowStatus> => {
+    return fetchApi<IssueFollowStatus>(`/issues/${id}/follow`);
+  },
+
+  followIssue: async (id: number): Promise<IssueFollowStatus> => {
+    return fetchApi<IssueFollowStatus>(`/issues/${id}/follow`, { method: 'POST' });
+  },
+
+  unfollowIssue: async (id: number): Promise<IssueFollowStatus> => {
+    return fetchApi<IssueFollowStatus>(`/issues/${id}/follow`, { method: 'DELETE' });
   },
 
   createIssue: async (issueData: CreateIssueRequest): Promise<IssueResponse> => {

@@ -26,11 +26,8 @@ public class IssueComment {
     @Column(name = "user_id", nullable = false)
     private Long userId;
 
-    @Column(nullable = false, length = 1000)
+    @Column(nullable = false, columnDefinition = "TEXT")
     private String content;
-
-    @Column(columnDefinition = "json")
-    private String mentions;
 
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;

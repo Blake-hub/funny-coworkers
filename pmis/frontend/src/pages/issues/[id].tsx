@@ -5,27 +5,65 @@ import { useToast } from '@/context/ToastContext';
 import { useTranslation } from 'react-i18next';
 import Layout from '@/components/Layout/Layout';
 import RichTextEditor, { valueHasContent } from '@/components/RichTextEditor';
-import { issueApi, issueStatusApi, projectApi, userApi, type IssueResponse, type IssueStatusResponse, type ProjectResponse, type UserResponse } from '@/services/api';
-import { ArrowLeft, ChevronLeft, ChevronRight, ChevronDown, Calendar, User, Tag, Clock, AlertCircle, CheckCircle, AlertTriangle, Play, Pencil, Minus, Smile, Paperclip, Plus, Send } from 'lucide-react';
+import TeamProjectConflictDialog, { ConflictOption } from '@/components/TeamProjectConflictDialog';
+import { issueApi, issueStatusApi, projectApi, userApi, teamApi, type IssueCommentResponse, type IssueFollowStatus, type IssueResponse, type IssueStatusResponse, type ProjectResponse, type UserResponse, type TeamResponse, type UpdateIssueRequest, type ConflictResolution, type TeamProjectConflictData, isTeamProjectConflict } from '@/services/api';
+import { ArrowLeft, ChevronLeft, ChevronRight, ChevronDown, Calendar, User, Tag, Clock, AlertCircle, CheckCircle, AlertTriangle, Play, Pencil, Minus, Smile, Paperclip, Plus, Send, X, Bell, BellOff } from 'lucide-react';
 import type { GetServerSidePropsContext, GetServerSidePropsResult } from 'next';
+
+const ISSUE_KEY_PATTERN = /^([A-Za-z0-9]{2,10})-(\d+)$/;
 
 export async function getServerSideProps(context: GetServerSidePropsContext): Promise<GetServerSidePropsResult<{ issueId: string }>> {
   const token = context.req.cookies['pmis-token'];
+  const rawId = (context.params?.id as string) || '';
 
   if (!token) {
     return {
       redirect: {
-        destination: '/login',
-        permanent: false,
+        destination: `/login?redirect=${encodeURIComponent(context.resolvedUrl)}`,
+        statusCode: 302,
       },
     };
   }
 
-  return {
-    props: {
-      issueId: context.params?.id as string || '',
-    },
-  };
+  if (/^\d+$/.test(rawId)) {
+    return {
+      props: {
+        issueId: rawId,
+      },
+    };
+  }
+
+  const match = rawId.match(ISSUE_KEY_PATTERN);
+  if (!match) {
+    return { notFound: true };
+  }
+
+  const backend = (process.env.BACKEND_URL || 'http://localhost:8080').replace(/\/api$/, '');
+  try {
+    const response = await fetch(
+      `${backend}/api/issues/resolve/${encodeURIComponent(match[1])}/${match[2]}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!response.ok) {
+      return { notFound: true };
+    }
+    const resolved = await response.json() as { issueId: number; currentKey: string; current: boolean };
+    if (!resolved.current) {
+      return {
+        redirect: {
+          destination: `/issues/${resolved.currentKey}`,
+          statusCode: 302,
+        },
+      };
+    }
+    return {
+      props: {
+        issueId: String(resolved.issueId),
+      },
+    };
+  } catch (error) {
+    return { notFound: true };
+  }
 }
 
 // The editor appends an empty paragraph after a trailing table so the caret can be
@@ -55,7 +93,22 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
   const [statuses, setStatuses] = useState<IssueStatusResponse[]>([]);
   const [projects, setProjects] = useState<ProjectResponse[]>([]);
   const [users, setUsers] = useState<UserResponse[]>([]);
+  const [teams, setTeams] = useState<TeamResponse[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+
+  const [comments, setComments] = useState<IssueCommentResponse[]>([]);
+  const [commentContent, setCommentContent] = useState('');
+  const [postingComment, setPostingComment] = useState(false);
+  const [followStatus, setFollowStatus] = useState<IssueFollowStatus | null>(null);
+  const [followBusy, setFollowBusy] = useState(false);
+
+  const [showAssignmentEditor, setShowAssignmentEditor] = useState(false);
+  const [draftTeamId, setDraftTeamId] = useState<number | null>(null);
+  const [draftProjectId, setDraftProjectId] = useState<number | null>(null);
+  const [assignmentConflict, setAssignmentConflict] = useState<{
+    payload: UpdateIssueRequest;
+    conflict: TeamProjectConflictData;
+  } | null>(null);
 
   const [isRightPanelCollapsed, setIsRightPanelCollapsed] = useState(false);
   const [cardExpandedStates, setCardExpandedStates] = useState({
@@ -82,6 +135,9 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
       fetchStatuses();
       fetchProjects();
       fetchUsers();
+      fetchTeams();
+      fetchComments();
+      fetchFollowStatus();
     }
   }, [issueId, authLoading, isAuthenticated]);
 
@@ -124,7 +180,7 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
     if (!user?.id) return;
     
     try {
-      const data = await projectApi.getProjectsForUser(Number(user.id));
+      const data = await projectApi.getAccessibleProjects();
       setProjects(data);
     } catch (error) {
       console.error('Failed to fetch projects:', error);
@@ -137,6 +193,168 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
       setUsers(data);
     } catch (error) {
       console.error('Failed to fetch users:', error);
+    }
+  };
+
+  const fetchTeams = async () => {
+    try {
+      const data = await teamApi.getAllTeams();
+      setTeams(data);
+    } catch (error) {
+      console.error('Failed to fetch teams:', error);
+    }
+  };
+
+  const fetchComments = async () => {
+    try {
+      const data = await issueApi.getIssueComments(parseInt(issueId));
+      setComments(data);
+    } catch (error) {
+      console.error('Failed to fetch comments:', error);
+    }
+  };
+
+  const fetchFollowStatus = async () => {
+    try {
+      const data = await issueApi.getIssueFollowStatus(parseInt(issueId));
+      setFollowStatus(data);
+    } catch (error) {
+      console.error('Failed to fetch follow status:', error);
+    }
+  };
+
+  const handleToggleFollow = async () => {
+    if (!issue || followBusy || !followStatus) return;
+    setFollowBusy(true);
+    try {
+      const next = followStatus.following
+        ? await issueApi.unfollowIssue(issue.id)
+        : await issueApi.followIssue(issue.id);
+      setFollowStatus(next);
+      addToast('success', next.following ? t('issues.followed') : t('issues.unfollowed'));
+    } catch (error) {
+      console.error('Failed to toggle follow:', error);
+      addToast('error', t('issues.followFailed'));
+    } finally {
+      setFollowBusy(false);
+    }
+  };
+
+  const handlePostComment = async () => {
+    if (!issue || postingComment || !valueHasContent(commentContent)) return;
+    setPostingComment(true);
+    try {
+      const created = await issueApi.createIssueComment(issue.id, commentContent);
+      setComments(prev => [...prev, created]);
+      setCommentContent('');
+      addToast('success', t('issues.commentPosted'));
+    } catch (error) {
+      console.error('Failed to post comment:', error);
+      addToast('error', t('issues.commentPostFailed'));
+    } finally {
+      setPostingComment(false);
+    }
+  };
+
+  const currentTeam = issue ? teams.find(team => team.id === issue.teamId) : undefined;
+  const canEditAssignment = !!issue && !!user && (
+    user.role === 'ADMIN'
+    || issue.reporterId === Number(user.id)
+    || currentTeam?.ownerId === Number(user.id)
+  );
+
+  const applyIssueUpdate = async (payload: UpdateIssueRequest, action?: ConflictResolution) => {
+    if (!issue) return;
+    const previousTeamId = issue.teamId;
+    const previousNumber = issue.teamIssueNumber;
+    const result = await issueApi.updateIssue(
+      issue.id,
+      action ? { ...payload, conflictResolution: action } : payload
+    );
+    setIssue(result);
+    const keyChanged = result.teamId !== previousTeamId || result.teamIssueNumber !== previousNumber;
+    if (keyChanged && result.teamIdentifier && result.teamIssueNumber != null) {
+      addToast('success', t('issues.numberUpdated', {
+        key: `${result.teamIdentifier}-${result.teamIssueNumber}`,
+      }));
+    } else {
+      addToast('success', t('common.changesSaved'));
+    }
+  };
+
+  const handleAssignmentError = (error: unknown, payload: UpdateIssueRequest) => {
+    if (isTeamProjectConflict(error)) {
+      setAssignmentConflict({ payload, conflict: error.data });
+      return;
+    }
+    console.error('Failed to update issue assignment:', error);
+    addToast('error', error instanceof Error ? error.message : t('common.saveFailed'));
+  };
+
+  const resolveAssignmentConflict = async (action: ConflictResolution) => {
+    if (!assignmentConflict) return;
+    try {
+      await applyIssueUpdate(assignmentConflict.payload, action);
+      setAssignmentConflict(null);
+      setShowAssignmentEditor(false);
+    } catch (error) {
+      console.error('Failed to resolve assignment conflict:', error);
+      addToast('error', error instanceof Error ? error.message : t('common.saveFailed'));
+    }
+  };
+
+  const getConflictOptions = (): ConflictOption[] => {
+    if (!assignmentConflict) return [];
+    const projectChanged = assignmentConflict.payload.projectId !== undefined;
+    return assignmentConflict.conflict.allowedActions.map(action => {
+      if (action === 'ADD_TEAM_TO_PROJECT') {
+        return {
+          action,
+          label: projectChanged
+            ? t('issues.conflictAddTeamToProject')
+            : t('issues.conflictAddTeamToCurrentProject'),
+        };
+      }
+      if (action === 'DETACH_PROJECT') {
+        return {
+          action,
+          label: t('issues.conflictDetachProject'),
+          description: t('issues.conflictDetachProjectHint'),
+        };
+      }
+      return {
+        action,
+        label: t('issues.conflictMoveToProjectTeam'),
+        description: t('issues.conflictMoveToProjectTeamHint'),
+      };
+    });
+  };
+
+  const openAssignmentEditor = () => {
+    if (!issue) return;
+    setDraftTeamId(issue.teamId);
+    setDraftProjectId(issue.projectId);
+    setShowAssignmentEditor(true);
+  };
+
+  const saveAssignment = async () => {
+    if (!issue) return;
+    const payload: UpdateIssueRequest = {};
+    if (draftTeamId !== null && draftTeamId !== issue.teamId) {
+      payload.teamId = draftTeamId;
+    }
+    if (draftProjectId !== issue.projectId) {
+      payload.projectId = draftProjectId ?? 0;
+    }
+    if (payload.teamId === undefined && payload.projectId === undefined) {
+      setShowAssignmentEditor(false);
+      return;
+    }
+    try {
+      await applyIssueUpdate(payload);
+      setShowAssignmentEditor(false);
+    } catch (error) {
+      handleAssignmentError(error, payload);
     }
   };
 
@@ -187,12 +405,19 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
     if (currentValue === value) {
       return;
     }
+    if ((field === 'teamId' || field === 'projectId') && !canEditAssignment) {
+      addToast('error', t('issues.assignmentNoPermission'));
+      return;
+    }
 
+    const payload = { [field]: value } as UpdateIssueRequest;
     try {
-      const result = await issueApi.updateIssue(issue.id, { [field]: value });
-      setIssue(result);
-      addToast('success', t('common.changesSaved'));
+      await applyIssueUpdate(payload);
     } catch (error) {
+      if (field === 'teamId' || field === 'projectId') {
+        handleAssignmentError(error, payload);
+        return;
+      }
       console.error('Failed to update issue:', error);
       if (error instanceof Error) {
         addToast('error', error.message);
@@ -242,16 +467,38 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
               <span className="text-sm font-medium">{t('issues.backToIssues')}</span>
             </button>
           </div>
-          <button
-            onClick={() => setIsRightPanelCollapsed(!isRightPanelCollapsed)}
-            className="flex items-center justify-center p-1.5 hover:bg-gray-100 rounded transition-colors"
-          >
-            {isRightPanelCollapsed ? (
-              <ChevronRight className="w-4 h-4 text-gray-500" />
-            ) : (
-              <ChevronLeft className="w-4 h-4 text-gray-500" />
-            )}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleToggleFollow}
+              disabled={followBusy || !followStatus}
+              className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                followStatus?.following
+                  ? 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                  : 'text-gray-600 hover:bg-gray-100'
+              }`}
+              title={followStatus?.following ? t('issues.following') : t('issues.follow')}
+            >
+              {followStatus?.following ? (
+                <BellOff className="w-3.5 h-3.5" />
+              ) : (
+                <Bell className="w-3.5 h-3.5" />
+              )}
+              <span>{followStatus?.following ? t('issues.following') : t('issues.follow')}</span>
+              {followStatus && followStatus.followerCount > 0 && (
+                <span className="text-gray-400">{followStatus.followerCount}</span>
+              )}
+            </button>
+            <button
+              onClick={() => setIsRightPanelCollapsed(!isRightPanelCollapsed)}
+              className="flex items-center justify-center p-1.5 hover:bg-gray-100 rounded transition-colors"
+            >
+              {isRightPanelCollapsed ? (
+                <ChevronRight className="w-4 h-4 text-gray-500" />
+              ) : (
+                <ChevronLeft className="w-4 h-4 text-gray-500" />
+              )}
+            </button>
+          </div>
         </div>
 
         {/* Content Area - Left panel scrolls, right panel is static */}
@@ -374,28 +621,72 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
 
                 {/* Comments Section */}
                 <div className="mt-6 space-y-4">
+                  <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide">
+                    {t('issues.comments')}
+                  </span>
+
+                  {comments.length === 0 ? (
+                    <p className="text-xs text-gray-400">{t('issues.noComments')}</p>
+                  ) : (
+                    <div className="space-y-4">
+                      {comments.map((comment) => (
+                        <div key={comment.id} className="flex gap-3">
+                          <div className="w-8 h-8 rounded-full bg-gray-200 flex items-center justify-center flex-shrink-0">
+                            <User className="w-4 h-4 text-gray-500" />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-medium text-gray-800 text-sm">
+                                {comment.userName || t('common.unknown')}
+                              </span>
+                              <span className="text-xs text-gray-400">
+                                {new Date(comment.createdAt).toLocaleDateString(dateLocale, {
+                                  year: 'numeric',
+                                  month: 'short',
+                                  day: 'numeric',
+                                  hour: '2-digit',
+                                  minute: '2-digit'
+                                })}
+                              </span>
+                            </div>
+                            <div
+                              className="rte-view text-sm text-gray-700 mt-1"
+                              dangerouslySetInnerHTML={{ __html: comment.content }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
                   <div className="flex gap-3">
                     <div className="w-8 h-8 rounded-full bg-gray-200 flex items-center justify-center flex-shrink-0">
                       <User className="w-4 h-4 text-gray-500" />
                     </div>
                     <div className="flex-1">
-                      <div className="relative border border-gray-200 rounded-lg">
+                      <div className="relative border border-gray-200 rounded-lg focus-within:border-gray-400">
                         <RichTextEditor
-                          value=""
-                          onChange={() => {}}
-                          onBlur={() => {}}
+                          value={commentContent}
+                          onChange={setCommentContent}
                           placeholder={t('issues.commentPlaceholder')}
                           className="border-0"
                           style={{ minHeight: '48px' }}
                           showToolbar={false}
                           enableDragHandle={false}
+                          data-testid="issue-comment-editor"
                         />
                         <div className="flex items-center justify-end gap-3 px-3 pb-2">
-                          <button className="flex items-center gap-1 text-sm text-gray-500 hover:text-gray-700 transition-colors">
-                            <Paperclip className="w-4 h-4" />
-                          </button>
-                          <button className="flex items-center gap-1 text-sm text-gray-500 hover:text-gray-700 transition-colors">
-                            <Send className="w-4 h-4" />
+                          <button
+                            onClick={handlePostComment}
+                            disabled={postingComment || !valueHasContent(commentContent)}
+                            className="flex items-center gap-1 text-sm text-gray-500 hover:text-gray-700 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                            data-testid="post-comment-button"
+                          >
+                            {postingComment ? (
+                              <div className="w-4 h-4 border-2 border-gray-400 border-t-transparent rounded-full animate-spin" />
+                            ) : (
+                              <Send className="w-4 h-4" />
+                            )}
                           </button>
                         </div>
                       </div>
@@ -453,13 +744,31 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
                         </select>
                       </div>
 
+                      {/* Team */}
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs text-gray-500">{t('common.team')}</span>
+                        <select
+                          value={issue.teamId ?? ''}
+                          disabled={!canEditAssignment}
+                          onChange={(e) => handleUpdateProperty('teamId', parseInt(e.target.value))}
+                          className="text-xs text-gray-700 bg-transparent border-none outline-none cursor-pointer disabled:cursor-not-allowed disabled:text-gray-400"
+                        >
+                          {teams.map(team => (
+                            <option key={team.id} value={team.id}>
+                              {team.identifier}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
                       {/* Project */}
                       <div className="flex items-center justify-between">
                         <span className="text-xs text-gray-500">{t('common.project')}</span>
                         <select
                           value={issue.projectId ?? ''}
+                          disabled={!canEditAssignment}
                           onChange={(e) => handleUpdateProperty('projectId', e.target.value ? parseInt(e.target.value) : 0)}
-                          className="text-xs text-gray-700 bg-transparent border-none outline-none cursor-pointer"
+                          className="text-xs text-gray-700 bg-transparent border-none outline-none cursor-pointer disabled:cursor-not-allowed disabled:text-gray-400"
                         >
                           <option value="">{t('common.none')}</option>
                           {projects.map(project => (
@@ -468,6 +777,22 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
                             </option>
                           ))}
                         </select>
+                      </div>
+
+                      {/* Combined team + project editing */}
+                      <div className="pt-1 border-t border-gray-100">
+                        <button
+                          onClick={openAssignmentEditor}
+                          disabled={!canEditAssignment}
+                          className="text-xs text-gray-600 hover:text-gray-900 disabled:text-gray-300 disabled:cursor-not-allowed"
+                        >
+                          {t('issues.editAssignment')}
+                        </button>
+                        {!canEditAssignment && (
+                          <p className="text-[11px] text-gray-400 mt-1">
+                            {t('issues.assignmentNoPermission')}
+                          </p>
+                        )}
                       </div>
 
                       {/* Assignee */}
@@ -575,6 +900,79 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
           )}
         </div>
       </div>
+
+      {showAssignmentEditor && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[55]">
+          <div className="bg-white rounded-lg shadow-xl w-full max-w-sm">
+            <div className="flex items-center justify-between px-5 py-3 border-b border-gray-100">
+              <span className="text-sm font-semibold text-gray-800">
+                {t('issues.assignmentEditorTitle')}
+              </span>
+              <button
+                onClick={() => setShowAssignmentEditor(false)}
+                className="p-1 hover:bg-gray-100 rounded transition-colors"
+              >
+                <X className="w-4 h-4 text-gray-500" />
+              </button>
+            </div>
+            <div className="px-5 py-4 space-y-3">
+              <div>
+                <label className="block text-xs text-gray-500 mb-1">{t('common.team')}</label>
+                <select
+                  value={draftTeamId ?? ''}
+                  onChange={(e) => setDraftTeamId(Number(e.target.value))}
+                  className="w-full text-sm border border-gray-200 rounded px-2 py-1.5 focus:outline-none focus:border-gray-400"
+                >
+                  {teams.map(team => (
+                    <option key={team.id} value={team.id}>
+                      {team.identifier} - {team.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-gray-500 mb-1">{t('common.project')}</label>
+                <select
+                  value={draftProjectId ?? ''}
+                  onChange={(e) => setDraftProjectId(e.target.value ? Number(e.target.value) : null)}
+                  className="w-full text-sm border border-gray-200 rounded px-2 py-1.5 focus:outline-none focus:border-gray-400"
+                >
+                  <option value="">{t('common.none')}</option>
+                  {projects.map(project => (
+                    <option key={project.id} value={project.id}>
+                      {project.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <p className="text-[11px] text-gray-400">{t('issues.assignmentEditorHint')}</p>
+            </div>
+            <div className="flex justify-end gap-2 px-5 py-3 border-t border-gray-100">
+              <button
+                onClick={() => setShowAssignmentEditor(false)}
+                className="px-3 py-1.5 text-sm text-gray-600 hover:text-gray-800"
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                onClick={saveAssignment}
+                className="px-3 py-1.5 text-sm bg-gray-700 text-white rounded hover:bg-gray-800"
+              >
+                {t('common.save')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <TeamProjectConflictDialog
+        show={!!assignmentConflict}
+        title={t('issues.conflictTitle')}
+        message={t('issues.conflictMessage')}
+        options={getConflictOptions()}
+        onChoose={resolveAssignmentConflict}
+        onCancel={() => setAssignmentConflict(null)}
+      />
     </Layout>
   );
 }

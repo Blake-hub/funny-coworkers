@@ -1,7 +1,11 @@
 package com.blake.pmis.controller;
 
 import com.blake.pmis.dto.AuthDTO;
+import com.blake.pmis.dto.LastTeamPreferenceRequest;
 import com.blake.pmis.dto.UserDTO;
+import com.blake.pmis.dto.UserPreferencesDTO;
+import com.blake.pmis.entity.User;
+import com.blake.pmis.service.UserPreferenceService;
 import com.blake.pmis.service.UserService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -9,6 +13,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -21,6 +26,38 @@ import java.util.Map;
 public class UserController {
 
     private final UserService userService;
+    private final UserPreferenceService userPreferenceService;
+
+    private User getCurrentUser() {
+        var authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null) {
+            return null;
+        }
+        Object principal = authentication.getPrincipal();
+        return principal instanceof User ? (User) principal : null;
+    }
+
+    @GetMapping("/me/preferences")
+    @Operation(summary = "Get preferences of the current user")
+    public ResponseEntity<UserPreferencesDTO> getMyPreferences() {
+        User currentUser = getCurrentUser();
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        return ResponseEntity.ok(userPreferenceService.getPreferences(currentUser.getId()));
+    }
+
+    @PutMapping("/me/preferences/last-team")
+    @Operation(summary = "Update the last team preference of the current user")
+    public ResponseEntity<UserPreferencesDTO> updateLastTeam(
+            @Valid @RequestBody LastTeamPreferenceRequest request) {
+        User currentUser = getCurrentUser();
+        if (currentUser == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        return ResponseEntity.ok(
+                userPreferenceService.setLastTeam(currentUser.getId(), request.getTeamId()));
+    }
 
     @GetMapping
     @Operation(summary = "Get all users")

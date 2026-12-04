@@ -47,7 +47,10 @@ export const IssueCard: React.FC<IssueCardProps> = ({
   const router = useRouter();
 
   const handleClick = () => {
-    router.push(`/issues/${issue.id}`);
+    const key = issue.teamIdentifier && issue.teamIssueNumber != null
+      ? `${issue.teamIdentifier}-${issue.teamIssueNumber}`
+      : String(issue.id);
+    router.push(`/issues/${key}`);
   };
 
   useEffect(() => {

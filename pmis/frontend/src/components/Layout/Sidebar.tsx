@@ -262,8 +262,8 @@ export default function Sidebar({ width, isCollapsed, isMobile }: SidebarProps) 
       if (!user?.id) return;
       try {
         const [issues, projects] = await Promise.all([
-          issueApi.getIssuesForUser(Number(user.id)),
-          projectApi.getProjectsForUser(Number(user.id)),
+          issueApi.getMyIssues(),
+          projectApi.getMyProjects(),
         ]);
         setMyIssuesCount(issues.length);
         setMyProjectsCount(projects.length);
@@ -1117,6 +1117,8 @@ export default function Sidebar({ width, isCollapsed, isMobile }: SidebarProps) 
                       {teams.map((team) => {
                         const teamId = String(team.id);
                         const isTeamExpanded = expandedTeams[teamId] ?? false;
+                        const isTeamIssuesActive = router.pathname === '/issues' && String(router.query.teamId) === teamId;
+                        const isTeamProjectsActive = router.pathname === '/projects' && String(router.query.teamId) === teamId;
                         return (
                           <div key={team.id}>
                             <div className="w-full flex items-center justify-between px-2 py-1 rounded text-sm text-gray-600 hover:bg-gray-200 hover:text-gray-800 hover:shadow-sm transition-all duration-200 ease-in-out cursor-pointer">
@@ -1147,13 +1149,23 @@ export default function Sidebar({ width, isCollapsed, isMobile }: SidebarProps) 
                             {isTeamExpanded && (
                               <div className="ml-6 mt-0.5 space-y-0.5">
                                 <button
-                                  className="w-full text-left px-2 py-1 rounded text-sm text-gray-500 hover:bg-gray-100 hover:text-gray-700 transition-all duration-200"
+                                  onClick={() => router.push(`/issues?teamId=${team.id}`)}
+                                  className={`w-full text-left px-2 py-1 rounded text-sm transition-all duration-200 ${
+                                    isTeamIssuesActive
+                                      ? 'bg-gray-200 text-gray-800'
+                                      : 'text-gray-500 hover:bg-gray-100 hover:text-gray-700'
+                                  }`}
                                 >
                                   <Bug className="w-3 h-3 inline mr-2" />
                                   {t('nav.teamIssues')}
                                 </button>
                                 <button
-                                  className="w-full text-left px-2 py-1 rounded text-sm text-gray-500 hover:bg-gray-100 hover:text-gray-700 transition-all duration-200"
+                                  onClick={() => router.push(`/projects?teamId=${team.id}`)}
+                                  className={`w-full text-left px-2 py-1 rounded text-sm transition-all duration-200 ${
+                                    isTeamProjectsActive
+                                      ? 'bg-gray-200 text-gray-800'
+                                      : 'text-gray-500 hover:bg-gray-100 hover:text-gray-700'
+                                  }`}
                                 >
                                   <FolderOpen className="w-3 h-3 inline mr-2" />
                                   {t('nav.teamProjects')}

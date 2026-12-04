@@ -16,4 +16,6 @@ public class UpdateIssueDTO {
     private Long assigneeId;
     private Integer priorityId;
     private Long projectId;
+    private Long teamId;
+    private String conflictResolution;
 }

@@ -41,6 +41,9 @@ public class Project {
     @Column(name = "leader_id")
     private Long leaderId;
 
+    @Column(name = "created_by")
+    private Long createdBy;
+
     @Column(name = "start_date")
     private LocalDate startDate;
 

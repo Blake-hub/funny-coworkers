@@ -6,11 +6,15 @@ import com.blake.pmis.entity.enumaration.ProjectPriority;
 import com.blake.pmis.entity.enumaration.ProjectStatus;
 import com.blake.pmis.repository.*;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 @Service
@@ -26,6 +30,8 @@ public class ProjectService {
     private final IssueRepository issueRepository;
     private final TeamRepository teamRepository;
     private final TeamMemberRepository teamMemberRepository;
+    private final ProjectTeamRepository projectTeamRepository;
+    private final TeamService teamService;
 
     @Transactional(readOnly = true)
     public List<ProjectDTO> getAllProjects() {
@@ -35,33 +41,66 @@ public class ProjectService {
     }
 
     @Transactional(readOnly = true)
-    public List<ProjectDTO> getProjectsForUser(Long userId) {
+    public List<ProjectDTO> getProjectsByTeam(Long teamId) {
+        return projectRepository.findAll().stream()
+                .filter(project -> resolveTeamIds(project).contains(teamId))
+                .map(this::convertToDTO)
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * Personal scope: projects the user leads, created, or is a member of.
+     * The member table may be empty or contain rows without a role, both are valid.
+     */
+    @Transactional(readOnly = true)
+    public List<ProjectDTO> getMyProjects(Long userId) {
+        java.util.Set<Long> projectIds = new java.util.LinkedHashSet<>();
+        projectRepository.findByLeaderId(userId).stream()
+                .map(Project::getId)
+                .forEach(projectIds::add);
+        projectRepository.findByCreatedBy(userId).stream()
+                .map(Project::getId)
+                .forEach(projectIds::add);
+        projectMemberRepository.findByUserId(userId).stream()
+                .map(ProjectMember::getProjectId)
+                .forEach(projectIds::add);
+
+        return projectRepository.findAll().stream()
+                .filter(project -> projectIds.contains(project.getId()))
+                .map(this::convertToDTO)
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * Team-visible scope used by issue dialogs: all projects linked to teams the
+     * user belongs to or owns. Admins see every project.
+     */
+    @Transactional(readOnly = true)
+    public List<ProjectDTO> getAccessibleProjects(Long userId) {
         User user = userRepository.findById(userId).orElse(null);
         if (user == null) {
             return new ArrayList<>();
         }
-        
+
         if (user.getRole() == com.blake.pmis.entity.enumeration.Role.ADMIN) {
             return projectRepository.findAll().stream()
                     .map(this::convertToDTO)
                     .collect(Collectors.toList());
         }
-        
+
         List<Long> memberTeamIds = teamMemberRepository.findByUserId(userId).stream()
                 .map(tm -> tm.getTeamId())
                 .collect(Collectors.toList());
-        
+
         List<Long> ownedTeamIds = teamRepository.findByOwnerId(userId).stream()
                 .map(Team::getId)
                 .collect(Collectors.toList());
-        
-        List<Long> allTeamIds = new ArrayList<>(new java.util.HashSet<>(memberTeamIds));
+
+        java.util.Set<Long> allTeamIds = new java.util.HashSet<>(memberTeamIds);
         allTeamIds.addAll(ownedTeamIds);
-        
-        final List<Long> finalTeamIds = allTeamIds;
-        
+
         return projectRepository.findAll().stream()
-                .filter(project -> project.getTeamId() != null && finalTeamIds.contains(project.getTeamId()))
+                .filter(project -> resolveTeamIds(project).stream().anyMatch(allTeamIds::contains))
                 .map(this::convertToDTO)
                 .collect(Collectors.toList());
     }
@@ -81,7 +120,15 @@ public class ProjectService {
     }
 
     @Transactional
-    public ProjectDTO createProject(CreateProjectRequest request) {
+    public ProjectDTO createProject(CreateProjectRequest request, User currentUser) {
+        List<Long> teamIds = resolveRequestTeamIds(request);
+        for (Long teamId : teamIds) {
+            if (!teamRepository.existsById(teamId)) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Team not found with id: " + teamId);
+            }
+        }
+        Long primaryTeamId = resolvePrimaryTeamId(teamIds, request.getPrimaryTeamId(), request.getTeamId());
+
         Project project = Project.builder()
                 .name(request.getName())
                 .summary(request.getSummary())
@@ -89,13 +136,22 @@ public class ProjectService {
                 .status(request.getStatus() != null ? request.getStatus() : 1)
                 .priority(request.getPriority() != null ? request.getPriority() : 0)
                 .leaderId(request.getLeaderId())
+                .createdBy(currentUser != null ? currentUser.getId() : null)
                 .startDate(request.getStartDate())
                 .endDate(request.getEndDate())
-                .teamId(request.getTeamId())
+                .teamId(primaryTeamId)
                 .progress(0)
                 .build();
 
         Project savedProject = projectRepository.save(project);
+
+        for (Long teamId : teamIds) {
+            projectTeamRepository.save(ProjectTeam.builder()
+                    .projectId(savedProject.getId())
+                    .teamId(teamId)
+                    .primaryFlag(teamId.equals(primaryTeamId))
+                    .build());
+        }
 
         if (request.getMemberIds() != null) {
             for (Long memberId : request.getMemberIds()) {
@@ -204,6 +260,7 @@ public class ProjectService {
         milestoneRepository.deleteByProjectId(id);
         projectMemberRepository.deleteByProjectId(id);
         projectLabelAssignmentRepository.deleteByProjectId(id);
+        projectTeamRepository.deleteByProjectId(id);
         projectRepository.deleteById(id);
     }
 
@@ -272,6 +329,156 @@ public class ProjectService {
         }
     }
 
+    @Transactional(readOnly = true)
+    public List<TeamDTO> getProjectTeams(Long projectId) {
+        Project project = findProject(projectId);
+        return teamService.getTeamsByIds(resolveTeamIds(project));
+    }
+
+    @Transactional
+    public ProjectDTO addTeamToProject(Long projectId, Long teamId, Boolean makePrimary, User user) {
+        Project project = findProject(projectId);
+        if (!teamRepository.existsById(teamId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Team not found with id: " + teamId);
+        }
+        assertCanManageProjectTeam(project, teamId, user);
+
+        ProjectTeam link = projectTeamRepository.findByProjectIdAndTeamId(projectId, teamId).orElse(null);
+        if (link == null) {
+            projectTeamRepository.save(ProjectTeam.builder()
+                    .projectId(projectId)
+                    .teamId(teamId)
+                    .primaryFlag(false)
+                    .addedBy(user.getId())
+                    .build());
+        }
+
+        List<ProjectTeam> links = projectTeamRepository.findByProjectId(projectId);
+        if (Boolean.TRUE.equals(makePrimary) || project.getTeamId() == null || links.size() == 1) {
+            switchPrimaryTeam(project, links, teamId);
+        }
+        return convertToDTO(project);
+    }
+
+    @Transactional
+    public void removeTeamFromProject(Long projectId, Long teamId, User user) {
+        Project project = findProject(projectId);
+        assertCanManageProjectTeam(project, teamId, user);
+
+        ProjectTeam link = projectTeamRepository.findByProjectIdAndTeamId(projectId, teamId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                        "Team is not linked to this project"));
+        if (issueRepository.existsByProjectIdAndTeamId(projectId, teamId)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Team still has issues in this project");
+        }
+
+        List<ProjectTeam> links = projectTeamRepository.findByProjectId(projectId);
+        if (links.size() <= 1) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Project must keep at least one team");
+        }
+        if (Boolean.TRUE.equals(link.getPrimaryFlag())) {
+            ProjectTeam nextPrimary = links.stream()
+                    .filter(l -> !Objects.equals(l.getId(), link.getId()))
+                    .min(Comparator.comparing(ProjectTeam::getTeamId))
+                    .orElseThrow();
+            switchPrimaryTeam(project, links, nextPrimary.getTeamId());
+        }
+        projectTeamRepository.delete(link);
+    }
+
+    @Transactional
+    public ProjectDTO setPrimaryTeam(Long projectId, Long teamId, User user) {
+        Project project = findProject(projectId);
+        assertCanManageProjectTeam(project, teamId, user);
+
+        projectTeamRepository.findByProjectIdAndTeamId(projectId, teamId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                        "Team is not linked to this project"));
+        List<ProjectTeam> links = projectTeamRepository.findByProjectId(projectId);
+        switchPrimaryTeam(project, links, teamId);
+        return convertToDTO(project);
+    }
+
+    private Project findProject(Long id) {
+        return projectRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                        "Project not found with id: " + id));
+    }
+
+    private List<Long> resolveTeamIds(Project project) {
+        List<Long> teamIds = projectTeamRepository.findByProjectId(project.getId()).stream()
+                .map(ProjectTeam::getTeamId)
+                .collect(Collectors.toList());
+        if (teamIds.isEmpty() && project.getTeamId() != null) {
+            teamIds.add(project.getTeamId());
+        }
+        return teamIds;
+    }
+
+    private List<Long> resolveRequestTeamIds(CreateProjectRequest request) {
+        List<Long> teamIds = new ArrayList<>();
+        if (request.getTeamIds() != null) {
+            request.getTeamIds().stream()
+                    .filter(Objects::nonNull)
+                    .distinct()
+                    .forEach(teamIds::add);
+        }
+        if (teamIds.isEmpty() && request.getTeamId() != null) {
+            teamIds.add(request.getTeamId());
+        }
+        if (teamIds.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "At least one team is required");
+        }
+        return teamIds;
+    }
+
+    private Long resolvePrimaryTeamId(List<Long> teamIds, Long requestedPrimaryTeamId, Long legacyTeamId) {
+        if (requestedPrimaryTeamId != null && teamIds.contains(requestedPrimaryTeamId)) {
+            return requestedPrimaryTeamId;
+        }
+        if (legacyTeamId != null && teamIds.contains(legacyTeamId)) {
+            return legacyTeamId;
+        }
+        return teamIds.get(0);
+    }
+
+    private void switchPrimaryTeam(Project project, List<ProjectTeam> links, Long newPrimaryTeamId) {
+        projectTeamRepository.findByProjectIdAndPrimaryFlagTrue(project.getId())
+                .filter(old -> !Objects.equals(old.getTeamId(), newPrimaryTeamId))
+                .ifPresent(old -> {
+                    old.setPrimaryFlag(false);
+                    projectTeamRepository.saveAndFlush(old);
+                });
+        for (ProjectTeam link : links) {
+            boolean shouldBePrimary = Objects.equals(link.getTeamId(), newPrimaryTeamId);
+            if (!Boolean.valueOf(shouldBePrimary).equals(link.getPrimaryFlag())) {
+                link.setPrimaryFlag(shouldBePrimary);
+                projectTeamRepository.save(link);
+            }
+        }
+        project.setTeamId(newPrimaryTeamId);
+        projectRepository.save(project);
+    }
+
+    private void assertCanManageProjectTeam(Project project, Long teamId, User user) {
+        if (user == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication required");
+        }
+        if (com.blake.pmis.entity.enumeration.Role.ADMIN.equals(user.getRole())) {
+            return;
+        }
+        if (project.getLeaderId() != null && project.getLeaderId().equals(user.getId())) {
+            return;
+        }
+        if (teamRepository.existsByIdAndOwnerId(teamId, user.getId())) {
+            return;
+        }
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                "You are not allowed to manage teams for this project");
+    }
+
     private ProjectDTO convertToDTO(Project project) {
         String leaderName = userRepository.findById(project.getLeaderId())
                 .map(User::getName)
@@ -308,6 +515,19 @@ public class ProjectService {
         long issueCount = issueRepository.countByProjectId(project.getId());
         long openIssues = issueRepository.countByProjectIdAndStatusIdNot(project.getId(), 4);
 
+        List<ProjectTeam> projectTeams = projectTeamRepository.findByProjectId(project.getId());
+        List<Long> teamIds = projectTeams.stream()
+                .map(ProjectTeam::getTeamId)
+                .collect(Collectors.toList());
+        Long primaryTeamId = projectTeams.stream()
+                .filter(link -> Boolean.TRUE.equals(link.getPrimaryFlag()))
+                .map(ProjectTeam::getTeamId)
+                .findFirst()
+                .orElse(project.getTeamId());
+        if (teamIds.isEmpty() && project.getTeamId() != null) {
+            teamIds.add(project.getTeamId());
+        }
+
         return ProjectDTO.builder()
                 .id(project.getId())
                 .name(project.getName())
@@ -319,12 +539,15 @@ public class ProjectService {
                 .priorityLabel(getPriorityLabel(project.getPriority()))
                 .leaderId(project.getLeaderId())
                 .leaderName(leaderName)
+                .createdBy(project.getCreatedBy())
                 .startDate(project.getStartDate())
                 .endDate(project.getEndDate())
                 .progress(project.getProgress())
                 .memberCount((int) memberCount)
                 .issueCount((int) issueCount)
                 .openIssues((int) openIssues)
+                .teamIds(teamIds)
+                .primaryTeamId(primaryTeamId)
                 .labels(labelDTOs)
                 .milestones(milestoneDTOs)
                 .createdAt(project.getCreatedAt())

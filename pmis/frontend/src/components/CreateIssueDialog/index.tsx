@@ -18,8 +18,10 @@ interface CreateIssueDialogProps {
   users: UserResponse[];
   projects: ProjectResponse[];
   labels: LabelResponse[];
-  onCreate: (data: CreateIssueData) => void;
+  onCreate: (data: CreateIssueData) => boolean | Promise<boolean>;
   teams: TeamResponse[];
+  defaultTeamId?: number | null;
+  defaultProjectId?: number | null;
 }
 
 export interface CreateIssueData {
@@ -51,8 +53,11 @@ export default function CreateIssueDialog({
   labels,
   onCreate,
   teams,
+  defaultTeamId,
+  defaultProjectId,
 }: CreateIssueDialogProps) {
   const [showTeamDropdown, setShowTeamDropdown] = useState(false);
+  const initialTeamId = defaultTeamId ?? (teams.length > 0 ? teams[0].id : null);
   
   const [newIssue, setNewIssue] = useState({
     title: '',
@@ -60,12 +65,13 @@ export default function CreateIssueDialog({
     statusId: 1,
     priorityId: 0,
     assigneeId: null as number | null,
-    projectId: null as number | null,
-    teamId: teams.length > 0 ? teams[0].id : null as number | null,
+    projectId: (defaultProjectId ?? null) as number | null,
+    teamId: initialTeamId as number | null,
     labelIds: [] as number[],
     dueDate: '',
   });
   const [createMore, setCreateMore] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const [showStatusDropdown, setShowStatusDropdown] = useState(false);
   const [showPriorityDropdown, setShowPriorityDropdown] = useState(false);
@@ -139,24 +145,60 @@ export default function CreateIssueDialog({
     }
   }, [show, newIssue.description]);
 
-  const handleSubmit = () => {
-    if (!newIssue.title.trim()) return;
-    onCreate({ ...newIssue, teamId: newIssue.teamId || null });
-    
-    if (!createMore) {
-      onClose();
-    } else {
-      setNewIssue({
-        title: '',
-        description: '',
-        statusId: 1,
-        priorityId: 0,
-        assigneeId: null,
-        projectId: null,
-        teamId: teams.length > 0 ? teams[0].id : null,
-        labelIds: [],
-        dueDate: '',
-      });
+  const wasOpenRef = useRef(false);
+  const submittingRef = useRef(false);
+
+  useEffect(() => {
+    if (!show) {
+      wasOpenRef.current = false;
+      return;
+    }
+
+    if (!wasOpenRef.current) {
+      // On each fresh open, prefer the scoped/default team over any previous selection.
+      wasOpenRef.current = true;
+      setNewIssue(prev => ({
+        ...prev,
+        teamId: defaultTeamId ?? prev.teamId ?? (teams.length > 0 ? teams[0].id : null),
+        projectId: defaultProjectId ?? prev.projectId,
+      }));
+      return;
+    }
+
+    // The preference may arrive after the dialog opened.
+    if (defaultTeamId != null) {
+      setNewIssue(prev => prev.teamId === defaultTeamId ? prev : { ...prev, teamId: defaultTeamId });
+    }
+  }, [show, defaultTeamId, defaultProjectId, teams]);
+
+  const handleSubmit = async () => {
+    if (submittingRef.current) return;
+    if (!newIssue.title.trim() || !newIssue.teamId) return;
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const succeeded = await onCreate({ ...newIssue, teamId: newIssue.teamId });
+      if (!succeeded) return;
+
+      if (!createMore) {
+        onClose();
+      } else {
+        setNewIssue({
+          title: '',
+          description: '',
+          statusId: 1,
+          priorityId: 0,
+          assigneeId: null,
+          projectId: defaultProjectId ?? null,
+          teamId: defaultTeamId ?? (teams.length > 0 ? teams[0].id : null),
+          labelIds: [],
+          dueDate: '',
+        });
+      }
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -535,10 +577,13 @@ export default function CreateIssueDialog({
             </label>
             <button
               onClick={handleSubmit}
-              disabled={!newIssue.title.trim()}
-              className="px-3 py-1.5 bg-blue-600 text-white text-xs font-medium rounded-md hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
+              disabled={!newIssue.title.trim() || submitting}
+              className="px-3 py-1.5 bg-blue-600 text-white text-xs font-medium rounded-md hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
             >
-              Create issue
+              {submitting && (
+                <span className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin" />
+              )}
+              {submitting ? 'Creating...' : 'Create issue'}
             </button>
           </div>
         </div>

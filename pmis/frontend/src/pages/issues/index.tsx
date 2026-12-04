@@ -5,7 +5,8 @@ import { monitorForElements } from '@atlaskit/pragmatic-drag-and-drop/element/ad
 import Layout from '@/components/Layout/Layout';
 import StatusGroup from '@/components/StatusGroup';
 import CreateIssueDialog, { CreateIssueData } from '@/components/CreateIssueDialog';
-import { issueApi, issueStatusApi, userApi, projectApi, labelApi, teamApi, CreateIssueRequest, IssueResponse, IssueStatusResponse, UserResponse, ProjectResponse, LabelResponse, TeamResponse } from '@/services/api';
+import TeamProjectConflictDialog, { ConflictOption } from '@/components/TeamProjectConflictDialog';
+import { issueApi, issueStatusApi, userApi, projectApi, labelApi, teamApi, CreateIssueRequest, IssueResponse, IssueStatusResponse, UserResponse, ProjectResponse, LabelResponse, TeamResponse, ConflictResolution, TeamProjectConflictData, isTeamProjectConflict } from '@/services/api';
 import { toast } from 'react-hot-toast';
 import type { GetServerSidePropsContext, GetServerSidePropsResult } from 'next';
 import { useRouter } from 'next/router';
@@ -40,6 +41,7 @@ export default function IssuesPage() {
   const [projects, setProjects] = useState<ProjectResponse[]>([]);
   const [labels, setLabels] = useState<LabelResponse[]>([]);
   const [teams, setTeams] = useState<TeamResponse[]>([]);
+  const [lastTeamId, setLastTeamId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [draggingIssueId, setDraggingIssueId] = useState<number | null>(null);
   const [highlightedIssueId, setHighlightedIssueId] = useState<number | null>(null);
@@ -52,8 +54,20 @@ export default function IssuesPage() {
   const [selectedAssignee, setSelectedAssignee] = useState<string | null>(null);
 
   const [showCreateDialog, setShowCreateDialog] = useState(false);
+  const [createConflict, setCreateConflict] = useState<{
+    issueData: CreateIssueRequest;
+    conflict: TeamProjectConflictData;
+  } | null>(null);
 
   const dropdownRef = useRef<HTMLDivElement>(null);
+
+  const teamIdParam = router.isReady && typeof router.query.teamId === 'string'
+    ? Number(router.query.teamId)
+    : null;
+  const projectIdParam = router.isReady && typeof router.query.projectId === 'string'
+    ? Number(router.query.projectId)
+    : null;
+  const createParam = router.isReady && router.query.create === '1';
 
   useEffect(() => {
     if (!authLoading && !isAuthenticated) {
@@ -62,16 +76,30 @@ export default function IssuesPage() {
     }
   }, [isAuthenticated, authLoading, router]);
 
-  const fetchData = useCallback(async () => {
+  const fetchPreferences = useCallback(async () => {
     if (!user?.id) return;
+    try {
+      const data = await userApi.getMyPreferences();
+      setLastTeamId(data.lastTeamId ?? null);
+    } catch (error) {
+      console.error('Failed to fetch preferences:', error);
+    }
+  }, [user?.id]);
+
+  const fetchData = useCallback(async () => {
+    if (!user?.id || !router.isReady) return;
     
     try {
       setLoading(true);
       const [issuesData, statusesData, usersData, projectsData, labelsData, teamsData] = await Promise.all([
-        issueApi.getIssuesForUser(Number(user.id)),
+        projectIdParam
+          ? issueApi.getAllIssues(projectIdParam)
+          : teamIdParam
+            ? issueApi.getIssuesByTeam(teamIdParam)
+            : issueApi.getMyIssues(),
         issueStatusApi.getActiveStatuses(),
         userApi.getAllUsers(),
-        projectApi.getProjectsForUser(Number(user.id)),
+        projectApi.getAccessibleProjects(),
         labelApi.getAllLabels(),
         teamApi.getTeamsForUser(Number(user.id)),
       ]);
@@ -81,17 +109,14 @@ export default function IssuesPage() {
       setProjects(projectsData);
       setLabels(labelsData);
       setTeams(teamsData);
-      console.log('IssuesPage - user:', user);
-      console.log('IssuesPage - user.id:', user?.id);
-      console.log('IssuesPage - teams fetched:', teamsData);
-      console.log('IssuesPage - first team identifier:', teamsData.length > 0 ? teamsData[0].identifier : 'no teams');
+      void fetchPreferences();
     } catch (error) {
       console.error('Failed to fetch data:', error);
       toast.error(t('common.failedToLoad'));
     } finally {
       setLoading(false);
     }
-  }, [user?.id, t]);
+  }, [user?.id, t, router.isReady, teamIdParam, projectIdParam, fetchPreferences]);
 
   useEffect(() => {
     if (!authLoading && isAuthenticated) {
@@ -221,10 +246,14 @@ export default function IssuesPage() {
     setDropPosition(null);
   };
 
-  const handleCreateIssue = async (data: CreateIssueData) => {
+  const handleCreateIssue = async (data: CreateIssueData): Promise<boolean> => {
     if (!data.title.trim()) {
       toast.error(t('issues.titleRequired'));
-      return;
+      return false;
+    }
+    if (!data.teamId) {
+      toast.error(t('issues.teamRequired'));
+      return false;
     }
 
     const currentUser = JSON.parse(localStorage.getItem('pmis-user') || '{}');
@@ -236,18 +265,56 @@ export default function IssuesPage() {
       priorityId: data.priorityId,
       assigneeId: data.assigneeId || undefined,
       projectId: data.projectId || undefined,
-      teamId: data.teamId || undefined,
+      teamId: data.teamId,
       reporterId: currentUser.id,
     };
 
     try {
       await issueApi.createIssue(issueData);
+      setLastTeamId(data.teamId ?? null);
       toast.success(t('issues.created'));
       await fetchData();
+      return true;
     } catch (error) {
+      if (isTeamProjectConflict(error)) {
+        setCreateConflict({ issueData, conflict: error.data });
+        return false;
+      }
       console.error('Failed to create issue:', error);
       toast.error(t('issues.createFailed'));
+      return false;
     }
+  };
+
+  const resolveCreateConflict = async (action: ConflictResolution) => {
+    if (!createConflict) return;
+    try {
+      await issueApi.createIssue({ ...createConflict.issueData, conflictResolution: action });
+      toast.success(t('issues.created'));
+      setCreateConflict(null);
+      setShowCreateDialog(false);
+      await fetchData();
+    } catch (error) {
+      console.error('Failed to resolve create conflict:', error);
+      toast.error(error instanceof Error ? error.message : t('issues.createFailed'));
+    }
+  };
+
+  const getCreateConflictOptions = (): ConflictOption[] => {
+    if (!createConflict) return [];
+    return createConflict.conflict.allowedActions.map(action => {
+      if (action === 'ADD_TEAM_TO_PROJECT') {
+        return { action, label: t('issues.conflictAddTeamToCurrentProject') };
+      }
+      if (action === 'DETACH_PROJECT') {
+        return {
+          action,
+          label: t('issues.conflictDetachProject'),
+          description: t('issues.conflictDetachProjectHint'),
+        };
+      }
+      return { action, label: t('issues.conflictMoveToProjectTeam') };
+    });
   };
 
   const filteredIssues = issues.filter(issue => {
@@ -277,6 +344,20 @@ export default function IssuesPage() {
       .sort((a, b) => a.sortOrder - b.sortOrder),
   }));
 
+  const scopedTeam = teamIdParam ? teams.find(team => team.id === teamIdParam) : undefined;
+  const scopedProject = projectIdParam ? projects.find(project => project.id === projectIdParam) : undefined;
+  const validLastTeamId = lastTeamId != null && teams.some(team => team.id === lastTeamId)
+    ? lastTeamId
+    : null;
+
+  useEffect(() => {
+    if (createParam && !loading && !authLoading) {
+      setShowCreateDialog(true);
+      const { create, ...rest } = router.query;
+      router.replace({ pathname: router.pathname, query: rest }, undefined, { shallow: true });
+    }
+  }, [createParam, loading, authLoading, router]);
+
   if (authLoading || !isAuthenticated) {
     return (
       <Layout>
@@ -302,7 +383,18 @@ export default function IssuesPage() {
       <div className="h-full flex flex-col">
         {/* Header */}
         <div className="mb-2 pb-2 border-b border-gray-200 flex items-center justify-between">
-          <h1 className="text-base font-semibold text-gray-800">{t('issues.title')}</h1>
+          <h1 className="text-base font-semibold text-gray-800 flex items-center gap-2">
+            <span>
+              {scopedProject
+                ? `${t('issues.title')} · ${scopedProject.name}`
+                : scopedTeam
+                  ? `${t('issues.title')} · ${scopedTeam.name}`
+                  : t('nav.issues')}
+            </span>
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 text-xs font-medium">
+              {issues.length}
+            </span>
+          </h1>
           <div className="relative group">
             <button
               onClick={() => setShowCreateDialog(true)}
@@ -318,6 +410,12 @@ export default function IssuesPage() {
             </div>
           </div>
         </div>
+
+        {scopedTeam ? (
+          <p className="text-xs text-gray-400 mb-2">{t('issues.teamScopeHint')}</p>
+        ) : !scopedProject ? (
+          <p className="text-xs text-gray-400 mb-2">{t('issues.myIssuesScopeHint')}</p>
+        ) : null}
 
         {/* Filter Bar */}
         <div ref={dropdownRef} className="mb-2 pb-2 border-b border-gray-200 flex items-center justify-between">
@@ -493,7 +591,11 @@ export default function IssuesPage() {
 
           {filteredIssues.length === 0 && (
             <div className="text-center py-12 text-gray-500">
-              {t('issues.empty')}
+              {scopedTeam
+                ? t('issues.teamEmpty', { team: scopedTeam.name })
+                : scopedProject
+                  ? t('issues.empty')
+                  : t('issues.myIssuesEmpty')}
             </div>
           )}
         </div>
@@ -509,6 +611,17 @@ export default function IssuesPage() {
         labels={labels}
         onCreate={handleCreateIssue}
         teams={teams}
+        defaultTeamId={teamIdParam ?? scopedProject?.primaryTeamId ?? validLastTeamId}
+        defaultProjectId={projectIdParam}
+      />
+
+      <TeamProjectConflictDialog
+        show={!!createConflict}
+        title={t('issues.conflictTitle')}
+        message={t('issues.conflictMessage')}
+        options={getCreateConflictOptions()}
+        onChoose={resolveCreateConflict}
+        onCancel={() => setCreateConflict(null)}
       />
     </Layout>
   );

@@ -121,8 +121,8 @@ export default function Dashboard() {
         
         try {
           const [issuesData, projectsData] = await Promise.all([
-            issueApi.getIssuesForUser(Number(user.id)),
-            projectApi.getProjectsForUser(Number(user.id)),
+            issueApi.getMyIssues(),
+            projectApi.getMyProjects(),
           ]);
           setIssues(issuesData);
           setProjects(projectsData);

@@ -3,17 +3,23 @@ package com.blake.pmis.service;
 import com.blake.pmis.dto.TeamDTO;
 import com.blake.pmis.dto.UserDTO;
 import com.blake.pmis.entity.Team;
+import com.blake.pmis.entity.TeamIssueCounter;
 import com.blake.pmis.entity.TeamMember;
 import com.blake.pmis.entity.User;
 import com.blake.pmis.entity.enumeration.Role;
+import com.blake.pmis.repository.TeamIssueCounterRepository;
 import com.blake.pmis.repository.TeamMemberRepository;
 import com.blake.pmis.repository.TeamRepository;
 import com.blake.pmis.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -21,9 +27,12 @@ import java.util.stream.Stream;
 @RequiredArgsConstructor
 public class TeamService {
 
+    private static final Pattern IDENTIFIER_PATTERN = Pattern.compile("^[A-Z0-9]{2,10}$");
+
     private final TeamRepository teamRepository;
     private final UserRepository userRepository;
     private final TeamMemberRepository teamMemberRepository;
+    private final TeamIssueCounterRepository teamIssueCounterRepository;
 
     @Transactional(readOnly = true)
     public List<TeamDTO> getAllTeams() {
@@ -48,11 +57,25 @@ public class TeamService {
 
     @Transactional
     public TeamDTO createTeam(TeamDTO teamDTO) {
-        if (teamRepository.existsByIdentifier(teamDTO.getIdentifier())) {
-            throw new RuntimeException("Team identifier already exists");
+        String identifier = normalizeIdentifier(teamDTO.getIdentifier());
+        validateIdentifier(identifier);
+        if (teamRepository.existsByIdentifierIgnoreCase(identifier)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Team identifier already exists");
         }
+        teamDTO.setIdentifier(identifier);
+
         Team team = convertToEntity(teamDTO);
-        Team savedTeam = teamRepository.save(team);
+        Team savedTeam;
+        try {
+            savedTeam = teamRepository.save(team);
+        } catch (DataIntegrityViolationException e) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Team identifier already exists");
+        }
+
+        teamIssueCounterRepository.save(TeamIssueCounter.builder()
+                .teamId(savedTeam.getId())
+                .nextIssueNumber(1)
+                .build());
         
         if (savedTeam.getOwnerId() != null) {
             addTeamMember(savedTeam.getId(), savedTeam.getOwnerId(), Role.TEAM_MEMBER);
@@ -66,18 +89,25 @@ public class TeamService {
         Team existingTeam = teamRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Team not found with id: " + id));
 
-        if (!existingTeam.getIdentifier().equals(teamDTO.getIdentifier()) 
-                && teamRepository.existsByIdentifier(teamDTO.getIdentifier())) {
-            throw new RuntimeException("Team identifier already exists");
+        String identifier = normalizeIdentifier(teamDTO.getIdentifier());
+        validateIdentifier(identifier);
+        boolean changed = !existingTeam.getIdentifier().equalsIgnoreCase(identifier);
+        if (changed && teamRepository.existsByIdentifierIgnoreCaseAndIdNot(identifier, id)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Team identifier already exists");
         }
 
-        existingTeam.setIdentifier(teamDTO.getIdentifier());
+        existingTeam.setIdentifier(identifier);
         existingTeam.setName(teamDTO.getName());
         existingTeam.setDescription(teamDTO.getDescription());
         existingTeam.setMemberCount(teamDTO.getMemberCount());
         existingTeam.setLeadName(teamDTO.getLeadName());
 
-        Team updatedTeam = teamRepository.save(existingTeam);
+        Team updatedTeam;
+        try {
+            updatedTeam = teamRepository.save(existingTeam);
+        } catch (DataIntegrityViolationException e) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Team identifier already exists");
+        }
         return convertToDTO(updatedTeam);
     }
 
@@ -88,7 +118,8 @@ public class TeamService {
         }
         
         teamMemberRepository.deleteByTeamId(id);
-        
+        teamIssueCounterRepository.deleteByTeamId(id);
+
         teamRepository.deleteById(id);
     }
 
@@ -171,6 +202,16 @@ public class TeamService {
     }
 
     @Transactional(readOnly = true)
+    public List<TeamDTO> getTeamsByIds(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        return teamRepository.findAllById(ids).stream()
+                .map(this::convertToDTO)
+                .collect(Collectors.toList());
+    }
+
+    @Transactional(readOnly = true)
     public Role getUserRoleInTeam(Long teamId, Long userId) {
         return teamMemberRepository.findByTeamIdAndUserId(teamId, userId)
                 .map(TeamMember::getRole)
@@ -221,6 +262,20 @@ public class TeamService {
                 .organizationId(user.getOrganizationId())
                 .departmentId(user.getDepartmentId())
                 .build();
+    }
+
+    private String normalizeIdentifier(String rawIdentifier) {
+        if (rawIdentifier == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Identifier is required");
+        }
+        return rawIdentifier.trim().toUpperCase();
+    }
+
+    private void validateIdentifier(String identifier) {
+        if (!IDENTIFIER_PATTERN.matcher(identifier).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Team identifier must contain 2-10 uppercase letters or digits");
+        }
     }
 
     private TeamDTO convertToDTO(Team team) {

@@ -535,10 +535,16 @@ export default function WikiPageView() {
         .wiki-content ol li { list-style-type: decimal; }
         .wiki-content blockquote {
           border-left: 3px solid #e5e7eb;
-          padding-left: 1rem;
+          padding: 8px 16px;
           margin: 1rem 0;
+          background: #f8fafc;
+          border-radius: 0 6px 6px 0;
           color: #6b7280;
           font-style: italic;
+        }
+        .wiki-content blockquote p {
+          margin: 0.4em 0;
+          line-height: 1.5;
         }
         .wiki-content code {
           background-color: #f3f4f6;

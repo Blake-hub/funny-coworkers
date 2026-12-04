@@ -36,9 +36,12 @@ public class CreateProjectRequest {
     @NotNull(message = "Leader ID is required")
     private Long leaderId;
 
-    @NotNull(message = "Team ID is required")
     @JsonProperty("teamId")
     private Long teamId;
+
+    private List<Long> teamIds;
+
+    private Long primaryTeamId;
 
     private List<Long> memberIds;
 

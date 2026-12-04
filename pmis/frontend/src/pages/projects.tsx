@@ -7,7 +7,7 @@ import Layout from '@/components/Layout/Layout';
 import RichTextEditor from '@/components/RichTextEditor';
 import { mockUsers } from '@/data/mockData';
 import { projectApi, milestoneApi, userApi, teamApi, type ProjectResponse, type UserResponse, type TeamResponse } from '@/services/api';
-import { Plus, Filter, ChevronDown, ChevronRight, Settings, Check, X, Calendar, User, Users, Tag, Inbox, Clock, Play, AlertCircle, Minus, ArrowUp, ArrowDown, AlertTriangle } from 'lucide-react';
+import { Plus, Filter, ChevronDown, ChevronRight, Settings, Check, X, Calendar, User, Users, Tag, Inbox, Clock, Play, AlertCircle, Minus, ArrowUp, ArrowDown, AlertTriangle, Star } from 'lucide-react';
 
 /** Strip HTML tags and collapse whitespace for list-view previews. */
 function stripHtml(html?: string | null): string {
@@ -61,6 +61,10 @@ export default function Projects() {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const milestoneRef = useRef<HTMLDivElement>(null);
 
+  const teamIdParam = router.isReady && typeof router.query.teamId === 'string'
+    ? Number(router.query.teamId)
+    : null;
+
   const [enabledColumns, setEnabledColumns] = useState({
     name: true,
     description: true,
@@ -76,7 +80,8 @@ export default function Projects() {
     status: 'backlog',
     priority: 'no_priority',
     leaderId: '1',
-    teamId: '',
+    teamIds: [] as string[],
+    primaryTeamId: '',
     memberIds: [] as string[],
     startDate: '',
     endDate: '',
@@ -99,18 +104,24 @@ export default function Projects() {
 
   useEffect(() => {
     if (!authLoading && isAuthenticated) {
-      fetchProjects();
       fetchUsers();
       fetchTeams();
     }
   }, [authLoading, isAuthenticated]);
 
   useEffect(() => {
-    if (showCreateDialog && teams.length > 0 && !newProject.teamId) {
-      console.log('Setting teamId from useEffect:', teams[0].id);
-      setNewProject(prev => ({ ...prev, teamId: teams[0].id.toString() }));
+    if (!authLoading && isAuthenticated && router.isReady) {
+      fetchProjects();
     }
-  }, [showCreateDialog, teams, newProject.teamId]);
+  }, [authLoading, isAuthenticated, router.isReady, teamIdParam]);
+
+  useEffect(() => {
+    if (showCreateDialog && teams.length > 0 && newProject.teamIds.length === 0) {
+      const defaultTeam = teamIdParam ? teams.find(team => team.id === teamIdParam) : undefined;
+      const teamId = (defaultTeam ?? teams[0]).id.toString();
+      setNewProject(prev => ({ ...prev, teamIds: [teamId], primaryTeamId: teamId }));
+    }
+  }, [showCreateDialog, teams, newProject.teamIds, teamIdParam]);
 
   useEffect(() => {
     const closeDropdowns = () => {
@@ -137,7 +148,9 @@ export default function Projects() {
     if (!user?.id) return;
     
     try {
-      const data = await projectApi.getProjectsForUser(Number(user.id));
+      const data = teamIdParam
+        ? await projectApi.getProjectsByTeam(teamIdParam)
+        : await projectApi.getMyProjects();
       setProjects(data);
     } catch (error) {
       console.error('Failed to fetch projects:', error);
@@ -223,6 +236,8 @@ export default function Projects() {
     return matchesSearch && matchesChip && matchesStatus && matchesCreator;
   });
 
+  const scopedTeam = teamIdParam ? teams.find(team => team.id === teamIdParam) : undefined;
+
   const toggleColumn = (columnId: string) => {
     setEnabledColumns(prev => ({
       ...prev,
@@ -239,17 +254,43 @@ export default function Projects() {
     }));
   };
 
+  const toggleProjectTeam = (teamId: string) => {
+    setNewProject(prev => {
+      const selected = prev.teamIds.includes(teamId);
+      const teamIds = selected
+        ? prev.teamIds.filter(id => id !== teamId)
+        : [...prev.teamIds, teamId];
+      let primaryTeamId = prev.primaryTeamId;
+      if (!selected && !primaryTeamId) {
+        primaryTeamId = teamId;
+      }
+      if (selected && primaryTeamId === teamId) {
+        primaryTeamId = teamIds[0] ?? '';
+      }
+      return { ...prev, teamIds, primaryTeamId };
+    });
+  };
+
+  const setProjectPrimaryTeam = (teamId: string) => {
+    setNewProject(prev => prev.teamIds.includes(teamId)
+      ? { ...prev, primaryTeamId: teamId }
+      : prev);
+  };
+
   const handleCreateProject = async () => {
     if (!newProject.name.trim()) {
       addToast('error', t('projects.nameRequired'));
       return;
     }
 
-    const selectedTeam = teams.find(team => team.id.toString() === newProject.teamId) || teams[0];
-    if (!selectedTeam) {
+    const teamIds = newProject.teamIds.map(id => parseInt(id));
+    if (teamIds.length === 0) {
       addToast('error', t('projects.teamRequired'));
       return;
     }
+    const primaryTeamId = newProject.primaryTeamId
+      ? parseInt(newProject.primaryTeamId)
+      : teamIds[0];
 
     setIsLoading(true);
     try {
@@ -262,8 +303,6 @@ export default function Projects() {
         dueDate: m.dueDate || undefined,
       }));
 
-      const teamId = selectedTeam.id;
-
       const projectData = {
         name: newProject.name,
         summary: newProject.summary,
@@ -271,7 +310,8 @@ export default function Projects() {
         status: statusOption?.value || 1,
         priority: priorityOption?.value || 0,
         leaderId: parseInt(newProject.leaderId),
-        teamId,
+        teamIds,
+        primaryTeamId,
         memberIds: newProject.memberIds.map(id => parseInt(id)),
         startDate: newProject.startDate || undefined,
         endDate: newProject.endDate || undefined,
@@ -289,7 +329,8 @@ export default function Projects() {
         status: 'backlog',
         priority: 'no_priority',
         leaderId: '1',
-        teamId: '',
+        teamIds: [],
+        primaryTeamId: '',
         memberIds: [],
         startDate: '',
         endDate: '',
@@ -341,12 +382,21 @@ export default function Projects() {
       <div className="h-full flex flex-col">
         {/* Header */}
         <div className="mb-2 pb-2 border-b border-gray-200 flex items-center justify-between">
-          <h1 className="text-base font-semibold text-gray-800">{t('projects.title')}</h1>
+          <div>
+            <h1 className="text-base font-semibold text-gray-800">
+              {scopedTeam ? `${t('projects.title')} · ${scopedTeam.name}` : t('projects.myTitle')}
+            </h1>
+            {!scopedTeam && (
+              <p className="mt-0.5 text-xs text-gray-500">{t('projects.myScopeHint')}</p>
+            )}
+          </div>
           <div className="relative group">
             <button
               onClick={() => {
                 if (teams.length > 0) {
-                  setNewProject(prev => ({ ...prev, teamId: teams[0].id.toString() }));
+                  const defaultTeam = teamIdParam ? teams.find(team => team.id === teamIdParam) : undefined;
+                  const teamId = (defaultTeam ?? teams[0]).id.toString();
+                  setNewProject(prev => ({ ...prev, teamIds: [teamId], primaryTeamId: teamId }));
                 }
                 setShowCreateDialog(true);
               }}
@@ -606,7 +656,7 @@ export default function Projects() {
             </table>
             {filteredProjects.length === 0 && (
               <div className="text-center py-8 text-gray-500">
-                {t('projects.empty')}
+                {scopedTeam ? t('projects.empty') : t('projects.myEmpty')}
               </div>
             )}
           </div>
@@ -627,24 +677,59 @@ export default function Projects() {
                       }}
                       className="bg-gray-100 text-gray-700 px-2 py-1 rounded-full text-sm font-medium hover:bg-gray-200 transition-colors"
                     >
-                      {teams.find(team => team.id.toString() === newProject.teamId)?.identifier || teams[0]?.identifier || t('common.selectTeam')}
+                      {teams.find(team => team.id.toString() === newProject.primaryTeamId)?.identifier
+                        || teams[0]?.identifier
+                        || t('common.selectTeam')}
+                      {newProject.teamIds.length > 1 ? ` +${newProject.teamIds.length - 1}` : ''}
                     </button>
                     {showTeamDropdown && (
-                      <div className="absolute left-0 top-full mt-1 w-48 bg-white rounded-lg shadow-lg border border-gray-200 py-1 z-30">
-                        {teams.map((team) => (
-                          <button
-                            key={team.id}
-                            onClick={() => {
-                              setNewProject({ ...newProject, teamId: team.id.toString() });
-                              setShowTeamDropdown(false);
-                            }}
-                            className={`w-full text-left px-3 py-1.5 text-sm hover:bg-gray-100 ${
-                              newProject.teamId === team.id.toString() ? 'bg-gray-100' : ''
-                            }`}
-                          >
-                            {team.identifier} - {team.name}
-                          </button>
-                        ))}
+                      <div className="absolute left-0 top-full mt-1 w-64 bg-white rounded-lg shadow-lg border border-gray-200 py-1 z-30">
+                        {teams.map((team) => {
+                          const teamIdValue = team.id.toString();
+                          const selected = newProject.teamIds.includes(teamIdValue);
+                          const isPrimary = newProject.primaryTeamId === teamIdValue;
+                          return (
+                            <div
+                              key={team.id}
+                              className="flex items-center gap-1 px-2 py-1 hover:bg-gray-100"
+                            >
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleProjectTeam(teamIdValue);
+                                }}
+                                className="flex flex-1 items-center gap-2 text-left text-sm"
+                              >
+                                <span className={`flex h-4 w-4 items-center justify-center rounded border ${
+                                  selected ? 'bg-gray-600 border-gray-600 text-white' : 'border-gray-300'
+                                }`}>
+                                  {selected && <Check className="w-3 h-3" />}
+                                </span>
+                                <span>{team.identifier} - {team.name}</span>
+                              </button>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setProjectPrimaryTeam(teamIdValue);
+                                }}
+                                disabled={!selected}
+                                title={t('projects.setPrimaryTeam')}
+                                className={`p-1 rounded ${
+                                  !selected
+                                    ? 'text-gray-200 cursor-not-allowed'
+                                    : isPrimary
+                                      ? 'text-yellow-500'
+                                      : 'text-gray-300 hover:text-yellow-500'
+                                }`}
+                              >
+                                <Star className="w-4 h-4" fill={isPrimary ? 'currentColor' : 'none'} />
+                              </button>
+                            </div>
+                          );
+                        })}
+                        <div className="mt-1 border-t border-gray-100 px-3 py-1 text-xs text-gray-400">
+                          {t('projects.primaryTeamHint')}
+                        </div>
                       </div>
                     )}
                   </div>

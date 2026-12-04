@@ -5,7 +5,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import Layout from '@/components/Layout/Layout';
 import RichTextEditor, { valueHasContent } from '@/components/RichTextEditor';
-import { projectApi, milestoneApi, userApi, type ProjectResponse, type MilestoneResponse, type UserResponse, type LabelResponse } from '@/services/api';
+import { projectApi, milestoneApi, userApi, issueApi, issueStatusApi, type ProjectResponse, type MilestoneResponse, type UserResponse, type LabelResponse, type IssueResponse, type IssueStatusResponse } from '@/services/api';
 import { ArrowLeft, Check, X, ChevronLeft, ChevronRight, Calendar, Users, Tag, Clock, Play, AlertCircle, Minus, ArrowUp, ArrowDown, AlertTriangle, Plus, ChevronDown, Save, Inbox, Pencil } from 'lucide-react';
 import type { GetServerSidePropsContext, GetServerSidePropsResult } from 'next';
 
@@ -40,6 +40,11 @@ export default function ProjectDetail({ projectId }: { projectId: string }) {
   const { t } = useTranslation();
   const { isAuthenticated, loading: authLoading } = useAuth();
   const { addToast } = useToast();
+
+  const activeTab = router.isReady && router.query.tab === 'issues' ? 'issues' : 'overview';
+  const [projectIssues, setProjectIssues] = useState<IssueResponse[]>([]);
+  const [issueStatuses, setIssueStatuses] = useState<IssueStatusResponse[]>([]);
+  const [issuesLoading, setIssuesLoading] = useState(false);
   
   const [project, setProject] = useState<ProjectResponse | null>(null);
   const [milestones, setMilestones] = useState<MilestoneResponse[]>([]);
@@ -84,6 +89,47 @@ export default function ProjectDetail({ projectId }: { projectId: string }) {
       fetchLabels();
     }
   }, [projectId, authLoading, isAuthenticated]);
+
+  useEffect(() => {
+    if (activeTab !== 'issues' || authLoading || !isAuthenticated) return;
+    let cancelled = false;
+    setIssuesLoading(true);
+    Promise.all([
+      issueApi.getAllIssues(Number(projectId)),
+      issueStatusApi.getActiveStatuses(),
+    ])
+      .then(([issues, statuses]) => {
+        if (!cancelled) {
+          setProjectIssues(issues);
+          setIssueStatuses(statuses);
+        }
+      })
+      .catch((error) => {
+        console.error('Failed to fetch project issues:', error);
+      })
+      .finally(() => {
+        if (!cancelled) setIssuesLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [activeTab, projectId, authLoading, isAuthenticated]);
+
+  const switchTab = (tab: 'overview' | 'issues') => {
+    router.push(
+      { pathname: router.pathname, query: { ...router.query, tab } },
+      undefined,
+      { shallow: true }
+    );
+  };
+
+  const formatIssueKey = (issue: IssueResponse) => (
+    issue.teamIdentifier && issue.teamIssueNumber != null
+      ? `${issue.teamIdentifier}-${issue.teamIssueNumber}`
+      : String(issue.id)
+  );
+
+  const resolveStatusName = (statusId: number) => (
+    issueStatuses.find(status => status.id === statusId)?.name || ''
+  );
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -475,8 +521,101 @@ export default function ProjectDetail({ projectId }: { projectId: string }) {
           </button>
         </div>
 
+        {/* Tabs */}
+        <div className="bg-white border-b border-gray-200 px-8 flex items-center gap-4">
+          <button
+            onClick={() => switchTab('overview')}
+            className={`py-2 text-sm transition-colors ${
+              activeTab === 'overview'
+                ? 'text-gray-900 font-medium border-b-2 border-gray-700'
+                : 'text-gray-500 hover:text-gray-700'
+            }`}
+          >
+            {t('projects.tabOverview')}
+          </button>
+          <button
+            onClick={() => switchTab('issues')}
+            className={`py-2 text-sm transition-colors ${
+              activeTab === 'issues'
+                ? 'text-gray-900 font-medium border-b-2 border-gray-700'
+                : 'text-gray-500 hover:text-gray-700'
+            }`}
+          >
+            {t('projects.tabIssues')}
+          </button>
+        </div>
+
+        {activeTab === 'issues' && (
+          <div className="flex-1 overflow-y-auto">
+            <div className="px-8 py-6">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-sm font-medium text-gray-800">
+                  {t('projects.projectIssuesTitle')}
+                </h3>
+                <div className="flex items-center gap-3">
+                  <button
+                    onClick={() => router.push(`/issues?projectId=${projectId}`)}
+                    className="text-xs text-gray-500 hover:text-gray-800 transition-colors"
+                  >
+                    {t('projects.viewIssueBoard')}
+                  </button>
+                  <button
+                    onClick={() => router.push(`/issues?projectId=${projectId}&create=1`)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 text-xs bg-gray-700 text-white rounded hover:bg-gray-800 transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {t('projects.createIssue')}
+                  </button>
+                </div>
+              </div>
+
+              {issuesLoading ? (
+                <div className="flex items-center justify-center h-40">
+                  <div className="animate-spin rounded-full h-6 w-6 border-b-2 border-gray-600"></div>
+                </div>
+              ) : projectIssues.length === 0 ? (
+                <div className="flex flex-col items-center justify-center h-40 text-gray-400">
+                  <Inbox className="w-6 h-6 mb-2" />
+                  <span className="text-sm">{t('projects.projectIssuesEmpty')}</span>
+                </div>
+              ) : (
+                <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
+                  <table className="w-full text-sm">
+                    <thead className="bg-gray-50 text-xs text-gray-500">
+                      <tr>
+                        <th className="text-left px-4 py-2 font-medium">{t('projects.issueColumnKey')}</th>
+                        <th className="text-left px-4 py-2 font-medium">{t('projects.issueColumnTitle')}</th>
+                        <th className="text-left px-4 py-2 font-medium">{t('projects.issueColumnStatus')}</th>
+                        <th className="text-left px-4 py-2 font-medium">{t('projects.issueColumnAssignee')}</th>
+                        <th className="text-right px-4 py-2 font-medium">{t('projects.issueColumnUpdated')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {projectIssues.map(issue => (
+                        <tr
+                          key={issue.id}
+                          onClick={() => router.push(`/issues/${formatIssueKey(issue)}`)}
+                          className="border-t border-gray-100 hover:bg-gray-50 cursor-pointer"
+                        >
+                          <td className="px-4 py-2 text-xs text-gray-500">{formatIssueKey(issue)}</td>
+                          <td className="px-4 py-2 text-gray-800">{issue.title}</td>
+                          <td className="px-4 py-2 text-xs text-gray-600">{resolveStatusName(issue.statusId)}</td>
+                          <td className="px-4 py-2 text-xs text-gray-600">{issue.assigneeName || '—'}</td>
+                          <td className="px-4 py-2 text-xs text-gray-400 text-right">
+                            {new Date(issue.updatedAt).toLocaleDateString()}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Content Area */}
-        <div className="flex-1 flex overflow-hidden">
+        <div className={`flex-1 flex overflow-hidden ${activeTab === 'issues' ? 'hidden' : ''}`}>
           {/* Left Panel - 70% Width */}
           <div className={`flex-1 overflow-y-auto transition-all duration-300 ${isRightPanelCollapsed ? 'w-full' : 'w-[70%]'}`}>
             <div className="px-8 py-6 space-y-4">

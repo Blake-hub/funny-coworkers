@@ -41,4 +41,10 @@ public interface IssueRepository extends JpaRepository<Issue, Long> {
     long countByStatusId(Integer statusId);
 
     List<Issue> findByTeamIdIn(List<Long> teamIds);
+
+    List<Issue> findByTeamIdOrderByStatusIdAscSortOrderAsc(Long teamId);
+
+    List<Issue> findByAssigneeIdOrReporterIdOrderByUpdatedAtDesc(Long assigneeId, Long reporterId);
+
+    boolean existsByProjectIdAndTeamId(Long projectId, Long teamId);
 }

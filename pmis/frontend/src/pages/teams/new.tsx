@@ -60,11 +60,12 @@ export default function CreateTeam() {
       newErrors.name = t('teams.nameMinLength');
     }
 
-    if (!formData.identifier.trim()) {
+    const identifier = formData.identifier.trim();
+    if (!identifier) {
       newErrors.identifier = t('teams.identifierRequired');
-    } else if (!/^[A-Z0-9]+$/.test(formData.identifier)) {
+    } else if (!/^[A-Z0-9]+$/.test(identifier)) {
       newErrors.identifier = t('teams.identifierFormat');
-    } else if (formData.identifier.length < 2 || formData.identifier.length > 10) {
+    } else if (identifier.length < 2 || identifier.length > 10) {
       newErrors.identifier = t('teams.identifierLength');
     }
 
@@ -98,7 +99,16 @@ export default function CreateTeam() {
       }, 1000);
     } catch (error) {
       console.error('Failed to create team:', error);
-      addToast('error', t('teams.createFailed'));
+      const message = error instanceof Error ? error.message : '';
+      if (message.toLowerCase().includes('identifier')) {
+        const fieldMessage = message.toLowerCase().includes('already exists')
+          ? t('teams.identifierExists')
+          : t('teams.identifierFormat');
+        setErrors(prev => ({ ...prev, identifier: fieldMessage }));
+        addToast('error', fieldMessage);
+      } else {
+        addToast('error', t('teams.createFailed'));
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -162,7 +172,7 @@ export default function CreateTeam() {
                 <input
                   type="text"
                   value={formData.identifier}
-                  onChange={(e) => handleChange('identifier', e.target.value.toUpperCase())}
+                  onChange={(e) => handleChange('identifier', e.target.value.replace(/\s/g, '').toUpperCase())}
                   placeholder={t('teams.identifierPlaceholder')}
                   className={`w-full pl-10 pr-4 py-3 border rounded-lg focus:outline-none focus:ring-2 transition-all uppercase ${
                     errors.identifier
