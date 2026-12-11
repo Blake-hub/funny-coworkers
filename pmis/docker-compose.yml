@@ -31,7 +31,7 @@ services:
       retries: 10
 
   backend:
-    image: pmis-backend:1.1.1
+    image: pmis-backend:1.1.2
     container_name: pmis-backend
     restart: unless-stopped
     depends_on:
@@ -62,7 +62,7 @@ services:
       - pmis-net
 
   frontend:
-    image: pmis-frontend:1.1.1
+    image: pmis-frontend:1.1.2
     container_name: pmis-frontend
     restart: unless-stopped
     depends_on:
@@ -70,6 +70,9 @@ services:
     environment:
       # Client inlined direct backend 8080 connection at build time; rewrites proxy not needed
       PORT: "3000"
+      # Server-side rendering (issue key resolution) runs inside the container, so it
+      # must reach the backend over the compose network instead of localhost.
+      BACKEND_URL: http://backend:8080
     ports:
       - "3000:3000"
     networks:

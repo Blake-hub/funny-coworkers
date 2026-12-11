@@ -5,6 +5,8 @@ import lombok.NoArgsConstructor;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 
+import java.time.LocalDate;
+
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
@@ -17,5 +19,7 @@ public class UpdateIssueDTO {
     private Integer priorityId;
     private Long projectId;
     private Long teamId;
+    private LocalDate dueDate;
+    private Boolean clearDueDate;
     private String conflictResolution;
 }

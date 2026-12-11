@@ -8,6 +8,7 @@ import lombok.Builder;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 @Entity
@@ -54,6 +55,9 @@ public class Issue {
 
     @Column(name = "priority_id")
     private Integer priorityId;
+
+    @Column(name = "due_date")
+    private LocalDate dueDate;
 
     @Column(name = "team_issue_number", nullable = false)
     private Integer teamIssueNumber;

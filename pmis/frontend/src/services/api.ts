@@ -641,6 +641,7 @@ export interface IssueResponse {
   reporterId: number | null;
   reporterName: string | null;
   priorityId: number | null;
+  dueDate: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -663,9 +664,50 @@ export interface IssueCommentResponse {
   createdAt: string;
 }
 
+export interface IssueReactionResponse {
+  id: number;
+  issueId: number;
+  emoji: string;
+  userId: number;
+  userName: string | null;
+  createdAt: string;
+}
+
+export interface IssueLinkResponse {
+  id: number;
+  issueId: number;
+  issueKey: string | null;
+  issueTitle: string | null;
+  issueStatusId: number | null;
+  relationType: string;
+  outgoing: boolean;
+  createdBy: number | null;
+  createdAt: string;
+}
+
+export interface IssueAttachmentResponse {
+  id: number;
+  issueId: number;
+  fileName: string;
+  fileType: string | null;
+  uploadedBy: number;
+  uploadedByName: string | null;
+  uploadedAt: string;
+}
+
 export interface IssueFollowStatus {
   following: boolean;
   followerCount: number;
+}
+
+export interface IssueChangeLogResponse {
+  id: number;
+  fieldChanged: string;
+  oldValue: string | null;
+  newValue: string | null;
+  userId: number;
+  userName: string | null;
+  timestamp: string;
 }
 
 export interface CreateIssueRequest {
@@ -677,6 +719,7 @@ export interface CreateIssueRequest {
   assigneeId?: number;
   reporterId?: number;
   priorityId?: number;
+  dueDate?: string | null;
   conflictResolution?: ConflictResolution;
 }
 
@@ -688,7 +731,26 @@ export interface UpdateIssueRequest {
   priorityId?: number;
   projectId?: number;
   teamId?: number;
+  dueDate?: string | null;
+  clearDueDate?: boolean;
   conflictResolution?: ConflictResolution;
+}
+
+async function fetchMultipart<T>(endpoint: string, formData: FormData, method: string = 'POST'): Promise<T> {
+  const url = `${API_BASE_URL}${endpoint}`;
+  const token = typeof window !== 'undefined' ? getAuthToken() : null;
+  const response = await fetch(url, {
+    method,
+    body: formData,
+    headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+    credentials: 'include',
+  });
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    throw new Error(errorData.message || errorData.error || `Request failed: ${response.status}`);
+  }
+  const text = await response.text();
+  return text ? (JSON.parse(text) as T) : ({} as T);
 }
 
 export const issueApi = {
@@ -717,6 +779,81 @@ export const issueApi = {
     return fetchApi<IssueCommentResponse>(`/issues/${id}/comments`, {
       method: 'POST',
       body: JSON.stringify({ content }),
+    });
+  },
+
+  updateIssueComment: async (id: number, commentId: number, content: string): Promise<IssueCommentResponse> => {
+    return fetchApi<IssueCommentResponse>(`/issues/${id}/comments/${commentId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ content }),
+    });
+  },
+
+  deleteIssueComment: async (id: number, commentId: number): Promise<void> => {
+    return fetchApi<void>(`/issues/${id}/comments/${commentId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  getIssueAttachments: async (id: number): Promise<IssueAttachmentResponse[]> => {
+    return fetchApi<IssueAttachmentResponse[]>(`/issues/${id}/attachments`);
+  },
+
+  uploadIssueAttachment: async (id: number, file: File): Promise<IssueAttachmentResponse> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    return fetchMultipart<IssueAttachmentResponse>(`/issues/${id}/attachments`, formData);
+  },
+
+  deleteIssueAttachment: async (id: number, attachmentId: number): Promise<void> => {
+    return fetchApi<void>(`/issues/${id}/attachments/${attachmentId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  downloadIssueAttachment: async (id: number, attachmentId: number, fileName: string): Promise<void> => {
+    const token = typeof window !== 'undefined' ? getAuthToken() : null;
+    const response = await fetch(`${API_BASE_URL}/issues/${id}/attachments/${attachmentId}/download`, {
+      headers: token ? { 'Authorization': `Bearer ${token}` } : {},
+      credentials: 'include',
+    });
+    if (!response.ok) {
+      throw new Error(`Download failed: ${response.status}`);
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  },
+
+  getIssueLinks: async (id: number): Promise<IssueLinkResponse[]> => {
+    return fetchApi<IssueLinkResponse[]>(`/issues/${id}/links`);
+  },
+
+  createIssueLink: async (id: number, targetIssueId: number, relationType: string): Promise<IssueLinkResponse> => {
+    return fetchApi<IssueLinkResponse>(`/issues/${id}/links`, {
+      method: 'POST',
+      body: JSON.stringify({ targetIssueId, relationType }),
+    });
+  },
+
+  deleteIssueLink: async (id: number, linkId: number): Promise<void> => {
+    return fetchApi<void>(`/issues/${id}/links/${linkId}`, { method: 'DELETE' });
+  },
+
+  getIssueReactions: async (id: number): Promise<IssueReactionResponse[]> => {
+    return fetchApi<IssueReactionResponse[]>(`/issues/${id}/reactions`);
+  },
+
+  toggleIssueReaction: async (id: number, emoji: string): Promise<IssueReactionResponse[]> => {
+    return fetchApi<IssueReactionResponse[]>(`/issues/${id}/reactions`, {
+      method: 'POST',
+      body: JSON.stringify({ emoji }),
     });
   },
 
@@ -767,6 +904,26 @@ export const issueApi = {
     return fetchApi<IssueResponse>(`/issues/${id}/order`, {
       method: 'PUT',
       body: JSON.stringify({ sortOrder }),
+    });
+  },
+
+  getIssueLabels: async (id: number): Promise<LabelResponse[]> => {
+    return fetchApi<LabelResponse[]>(`/issues/${id}/labels`);
+  },
+
+  getIssueChanges: async (id: number): Promise<IssueChangeLogResponse[]> => {
+    return fetchApi<IssueChangeLogResponse[]>(`/issues/${id}/changes`);
+  },
+
+  addIssueLabel: async (id: number, labelId: number): Promise<void> => {
+    return fetchApi<void>(`/issues/${id}/labels/${labelId}`, {
+      method: 'POST',
+    });
+  },
+
+  removeIssueLabel: async (id: number, labelId: number): Promise<void> => {
+    return fetchApi<void>(`/issues/${id}/labels/${labelId}`, {
+      method: 'DELETE',
     });
   },
 };

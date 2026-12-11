@@ -1,10 +1,12 @@
 package com.blake.pmis.service;
 
 import com.blake.pmis.dto.CreateIssueDTO;
+import com.blake.pmis.dto.IssueChangeLogDTO;
 import com.blake.pmis.dto.IssueDTO;
 import com.blake.pmis.dto.IssueKeyResolutionDTO;
 import com.blake.pmis.dto.UpdateIssueDTO;
 import com.blake.pmis.entity.Issue;
+import com.blake.pmis.entity.IssueChangeLog;
 import com.blake.pmis.entity.IssueKey;
 import com.blake.pmis.entity.Project;
 import com.blake.pmis.entity.ProjectTeam;
@@ -13,10 +15,14 @@ import com.blake.pmis.entity.TeamMember;
 import com.blake.pmis.entity.User;
 import com.blake.pmis.entity.enumeration.Role;
 import com.blake.pmis.exception.TeamProjectConflictException;
+import com.blake.pmis.repository.IssueAttachmentRepository;
 import com.blake.pmis.repository.IssueCommentRepository;
+import com.blake.pmis.repository.IssueChangeLogRepository;
 import com.blake.pmis.repository.IssueFollowerRepository;
 import com.blake.pmis.repository.IssueKeyRepository;
+import com.blake.pmis.repository.IssueLinkRepository;
 import com.blake.pmis.repository.IssueMentionRepository;
+import com.blake.pmis.repository.IssueReactionRepository;
 import com.blake.pmis.repository.IssueRepository;
 import com.blake.pmis.repository.ProjectRepository;
 import com.blake.pmis.repository.ProjectTeamRepository;
@@ -31,6 +37,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -53,6 +60,10 @@ public class IssueService {
     private final ProjectTeamRepository projectTeamRepository;
     private final UserPreferenceService userPreferenceService;
     private final IssueCommentRepository issueCommentRepository;
+    private final IssueAttachmentRepository issueAttachmentRepository;
+    private final IssueLinkRepository issueLinkRepository;
+    private final IssueReactionRepository issueReactionRepository;
+    private final IssueChangeLogRepository issueChangeLogRepository;
     private final IssueFollowerRepository issueFollowerRepository;
     private final IssueMentionRepository issueMentionRepository;
     private final IssueEngagementService issueEngagementService;
@@ -188,6 +199,7 @@ public class IssueService {
                 .description(dto.getDescription())
                 .statusId(dto.getStatusId() != null ? dto.getStatusId() : 1)
                 .priorityId(dto.getPriorityId())
+                .dueDate(dto.getDueDate())
                 .project(project)
                 .build();
 
@@ -248,6 +260,7 @@ public class IssueService {
         boolean assignmentChange = teamProvided || projectProvided;
 
         Team previousTeam = issue.getTeam();
+        Project previousProject = issue.getProject();
         Team finalTeam = previousTeam;
         Project finalProject = issue.getProject();
 
@@ -288,26 +301,58 @@ public class IssueService {
             }
             issue.setTeam(finalTeam);
             issue.setProject(finalProject);
+            recordChange(issue, currentUser, "teamId",
+                    previousTeam == null ? null : previousTeam.getIdentifier(),
+                    finalTeam == null ? null : finalTeam.getIdentifier());
+            recordChange(issue, currentUser, "projectId",
+                    previousProject == null ? null : previousProject.getName(),
+                    finalProject == null ? null : finalProject.getName());
         }
 
         if (dto.getTitle() != null) {
+            String oldTitle = issue.getTitle();
             issue.setTitle(dto.getTitle());
+            recordChange(issue, currentUser, "title", oldTitle, dto.getTitle());
         }
         boolean descriptionChanged = false;
         if (dto.getDescription() != null) {
+            boolean sameDescription = Objects.equals(issue.getDescription(), dto.getDescription());
             issue.setDescription(dto.getDescription());
             descriptionChanged = true;
+            if (!sameDescription) {
+                recordChange(issue, currentUser, "description", null, null);
+            }
         }
         if (dto.getStatusId() != null) {
+            String oldStatus = issue.getStatusId() == null ? null : String.valueOf(issue.getStatusId());
             issue.setStatusId(dto.getStatusId());
+            recordChange(issue, currentUser, "statusId", oldStatus, String.valueOf(dto.getStatusId()));
         }
         if (dto.getAssigneeId() != null) {
             User assignee = userRepository.findById(dto.getAssigneeId())
                     .orElseThrow(() -> new RuntimeException("User not found with id: " + dto.getAssigneeId()));
+            String oldAssignee = issue.getAssignee() == null ? null : issue.getAssignee().getName();
             issue.setAssignee(assignee);
+            recordChange(issue, currentUser, "assigneeId", oldAssignee, assignee.getName());
         }
         if (dto.getPriorityId() != null) {
+            String oldPriority = issue.getPriorityId() == null ? null : String.valueOf(issue.getPriorityId());
             issue.setPriorityId(dto.getPriorityId());
+            recordChange(issue, currentUser, "priorityId", oldPriority, String.valueOf(dto.getPriorityId()));
+        }
+        if (Boolean.TRUE.equals(dto.getClearDueDate())) {
+            LocalDate oldDueDate = issue.getDueDate();
+            if (oldDueDate != null) {
+                issue.setDueDate(null);
+                recordChange(issue, currentUser, "dueDate", oldDueDate.toString(), null);
+            }
+        } else if (dto.getDueDate() != null) {
+            LocalDate oldDueDate = issue.getDueDate();
+            if (!Objects.equals(oldDueDate, dto.getDueDate())) {
+                issue.setDueDate(dto.getDueDate());
+                recordChange(issue, currentUser, "dueDate",
+                        oldDueDate == null ? null : oldDueDate.toString(), dto.getDueDate().toString());
+            }
         }
 
         Issue saved = issueRepository.save(issue);
@@ -325,7 +370,51 @@ public class IssueService {
         if (!issueRepository.existsById(id)) {
             throw new RuntimeException("Issue not found with id: " + id);
         }
+        issueChangeLogRepository.deleteByIssueId(id);
+        issueAttachmentRepository.deleteByIssueId(id);
+        issueLinkRepository.deleteByFromIssueId(id);
+        issueLinkRepository.deleteByToIssueId(id);
+        issueReactionRepository.deleteByIssueId(id);
         issueRepository.deleteById(id);
+    }
+
+    @Transactional(readOnly = true)
+    public List<IssueChangeLogDTO> getChangeLogs(Long issueId) {
+        if (!issueRepository.existsById(issueId)) {
+            throw new RuntimeException("Issue not found with id: " + issueId);
+        }
+        return issueChangeLogRepository.findByIssueIdOrderByTimestampDesc(issueId).stream()
+                .map(log -> IssueChangeLogDTO.builder()
+                        .id(log.getId())
+                        .fieldChanged(log.getFieldChanged())
+                        .oldValue(log.getOldValue())
+                        .newValue(log.getNewValue())
+                        .userId(log.getUserId())
+                        .userName(userRepository.findById(log.getUserId())
+                                .map(User::getName).orElse(null))
+                        .timestamp(log.getTimestamp())
+                        .build())
+                .collect(Collectors.toList());
+    }
+
+    private void recordChange(Issue issue, User user, String field, String oldValue, String newValue) {
+        if (Objects.equals(oldValue, newValue)) {
+            return;
+        }
+        issueChangeLogRepository.save(IssueChangeLog.builder()
+                .issueId(issue.getId())
+                .userId(user.getId())
+                .fieldChanged(field)
+                .oldValue(truncate(oldValue))
+                .newValue(truncate(newValue))
+                .build());
+    }
+
+    private String truncate(String value) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() > 255 ? value.substring(0, 255) : value;
     }
 
     @Transactional
@@ -495,6 +584,7 @@ public class IssueService {
                 .reporterId(entity.getReporter() != null ? entity.getReporter().getId() : null)
                 .reporterName(entity.getReporter() != null ? entity.getReporter().getName() : null)
                 .priorityId(entity.getPriorityId())
+                .dueDate(entity.getDueDate())
                 .createdAt(entity.getCreatedAt())
                 .updatedAt(entity.getUpdatedAt())
                 .build();

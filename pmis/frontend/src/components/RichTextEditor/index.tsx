@@ -3091,7 +3091,7 @@ function RichTextEditorClient({
           background-color: #f3f4f6;
           padding: 0.2em 0.4em;
           border-radius: 0.25em;
-          font-family: monospace;
+          font-family: "JetBrains Mono", "Fira Code", Consolas, monospace;
           font-size: 0.85em;
         }
         .tiptap-editor pre {
@@ -3117,6 +3117,20 @@ function RichTextEditorClient({
           overflow-x: auto;
           margin: 0.5em 0;
         }
+        /* The lowlight decorations flatten nested token classes onto a single
+           span (e.g. "hljs-meta hljs-keyword"), and later rules win. Declaring
+           broader tokens first keeps the editor colours identical to the
+           read-only view, where the tokens stay nested. */
+        .tiptap-editor .hljs-function,
+        .tiptap-editor .hljs-class .hljs-title {
+          color: #3b82f6;
+        }
+        .tiptap-editor .hljs-comment,
+        .tiptap-editor .hljs-quote,
+        .tiptap-editor .hljs-deletion,
+        .tiptap-editor .hljs-meta {
+          color: #6b7280;
+        }
         .tiptap-editor .hljs-keyword,
         .tiptap-editor .hljs-selector-tag,
         .tiptap-editor .hljs-built_in,
@@ -3135,22 +3149,12 @@ function RichTextEditorClient({
         .tiptap-editor .hljs-addition {
           color: #10b981;
         }
-        .tiptap-editor .hljs-comment,
-        .tiptap-editor .hljs-quote,
-        .tiptap-editor .hljs-deletion,
-        .tiptap-editor .hljs-meta {
-          color: #6b7280;
-        }
         .tiptap-editor .hljs-number,
         .tiptap-editor .hljs-regexp,
         .tiptap-editor .hljs-selector-attr,
         .tiptap-editor .hljs-selector-pseudo,
         .tiptap-editor .hljs-variable {
           color: #f87171;
-        }
-        .tiptap-editor .hljs-function,
-        .tiptap-editor .hljs-class .hljs-title {
-          color: #3b82f6;
         }
         .tiptap-editor blockquote {
           border-left: 3px solid #e5e7eb;

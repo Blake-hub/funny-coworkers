@@ -746,6 +746,7 @@ mark.search-highlight-first {
   padding: 2px 4px;
   border-radius: 4px;
   font-size: 14px;
+  font-family: "JetBrains Mono", "Fira Code", Consolas, monospace;
 }
 .rte-view pre,
 .inline-edit-mode .ProseMirror pre {
@@ -765,6 +766,45 @@ mark.search-highlight-first {
   padding: 0;
   border-radius: 0;
   font-size: 13px;
+}
+/* Read-only code blocks are highlighted at runtime, so token colours must be
+   available outside the editor as well. Matches the editor palette. The order
+   matters: the editor flattens nested token classes onto a single span, and
+   later rules win, so broader tokens must be declared after narrower ones. */
+.rte-view .hljs-function,
+.rte-view .hljs-class .hljs-title {
+  color: #3b82f6;
+}
+.rte-view .hljs-comment,
+.rte-view .hljs-quote,
+.rte-view .hljs-deletion,
+.rte-view .hljs-meta {
+  color: #6b7280;
+}
+.rte-view .hljs-keyword,
+.rte-view .hljs-selector-tag,
+.rte-view .hljs-built_in,
+.rte-view .hljs-name,
+.rte-view .hljs-tag {
+  color: #f59e0b;
+}
+.rte-view .hljs-string,
+.rte-view .hljs-title,
+.rte-view .hljs-section,
+.rte-view .hljs-attribute,
+.rte-view .hljs-literal,
+.rte-view .hljs-template-tag,
+.rte-view .hljs-template-variable,
+.rte-view .hljs-type,
+.rte-view .hljs-addition {
+  color: #10b981;
+}
+.rte-view .hljs-number,
+.rte-view .hljs-regexp,
+.rte-view .hljs-selector-attr,
+.rte-view .hljs-selector-pseudo,
+.rte-view .hljs-variable {
+  color: #f87171;
 }
 .rte-view hr,
 .inline-edit-mode .ProseMirror hr {

@@ -6,6 +6,7 @@ import com.blake.pmis.entity.IssueComment;
 import com.blake.pmis.entity.IssueFollower;
 import com.blake.pmis.entity.IssueMention;
 import com.blake.pmis.entity.User;
+import com.blake.pmis.entity.enumeration.Role;
 import com.blake.pmis.repository.IssueCommentRepository;
 import com.blake.pmis.repository.IssueFollowerRepository;
 import com.blake.pmis.repository.IssueMentionRepository;
@@ -20,6 +21,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -61,6 +63,32 @@ public class IssueEngagementService {
                 .build());
         storeMentions(issueId, comment.getId(), content);
         return toCommentDTO(comment);
+    }
+
+    @Transactional
+    public IssueCommentDTO updateComment(Long issueId, Long commentId, String content, User editor) {
+        if (editor == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication required");
+        }
+        IssueComment comment = requireOwnedComment(issueId, commentId, editor);
+        if (!hasVisibleContent(content)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Comment content is required");
+        }
+        comment.setContent(content);
+        IssueComment saved = issueCommentRepository.save(comment);
+        issueMentionRepository.deleteByCommentId(commentId);
+        storeMentions(issueId, commentId, content);
+        return toCommentDTO(saved);
+    }
+
+    @Transactional
+    public void deleteComment(Long issueId, Long commentId, User actor) {
+        if (actor == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication required");
+        }
+        IssueComment comment = requireOwnedComment(issueId, commentId, actor);
+        issueMentionRepository.deleteByCommentId(commentId);
+        issueCommentRepository.delete(comment);
     }
 
     @Transactional(readOnly = true)
@@ -180,6 +208,22 @@ public class IssueEngagementService {
         if (issueId == null || !issueRepository.existsById(issueId)) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Issue not found with id: " + issueId);
         }
+    }
+
+    private IssueComment requireOwnedComment(Long issueId, Long commentId, User actor) {
+        requireIssue(issueId);
+        IssueComment comment = issueCommentRepository.findById(commentId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "Comment not found with id: " + commentId));
+        if (!Objects.equals(comment.getIssueId(), issueId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Comment not found with id: " + commentId);
+        }
+        boolean isAuthor = Objects.equals(comment.getUserId(), actor.getId());
+        boolean isAdmin = actor.getRole() == Role.ADMIN;
+        if (!isAuthor && !isAdmin) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only the author can modify this comment");
+        }
+        return comment;
     }
 
     private boolean hasVisibleContent(String html) {

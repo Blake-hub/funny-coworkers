@@ -31,6 +31,12 @@ COPY --from=builder /app/.next/standalone ./
 # Standalone does not include static assets, copy them separately
 COPY --from=builder /app/.next/static ./.next/static
 
+# Runtime server-side rendering (issue key resolution) and rewrites cannot use
+# localhost inside the container; point them at the reachable backend host.
+ARG DEPLOY_HOST=localhost
+ENV BACKEND_URL=http://${DEPLOY_HOST}:8080
+ENV NEXT_PUBLIC_API_URL=http://${DEPLOY_HOST}:8080/api
+
 EXPOSE 3000
 
 # Standalone server listens on port 3000

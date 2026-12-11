@@ -5,6 +5,8 @@ import lombok.NoArgsConstructor;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 
+import java.time.LocalDate;
+
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
@@ -18,5 +20,6 @@ public class CreateIssueDTO {
     private Long assigneeId;
     private Long reporterId;
     private Integer priorityId;
+    private LocalDate dueDate;
     private String conflictResolution;
 }

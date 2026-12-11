@@ -325,8 +325,7 @@ export default function IssuesPage() {
       return false;
     }
     if (selectedChip === 'mine') {
-      const currentUser = JSON.parse(localStorage.getItem('pmis-user') || '{}');
-      return issue.assigneeId === currentUser.id;
+      return issue.assigneeId === Number(user?.id);
     }
     if (selectedChip === 'open') {
       return issue.statusId !== 4;
