@@ -38,6 +38,9 @@ public class IssueAttachmentService {
     private final IssueRepository issueRepository;
     private final UserRepository userRepository;
 
+    private static final long MAX_FILE_SIZE = 50L * 1024 * 1024; // 50MB per file
+    private static final int MAX_ATTACHMENTS_PER_ISSUE = 20;
+
     @Value("${app.upload.dir:uploads}")
     private String uploadDir;
 
@@ -69,6 +72,14 @@ public class IssueAttachmentService {
         requireIssue(issueId);
         if (file == null || file.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "File is required");
+        }
+        if (file.getSize() > MAX_FILE_SIZE) {
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,
+                    "File size exceeds the maximum limit of 50MB");
+        }
+        if (attachmentRepository.countByIssueId(issueId) >= MAX_ATTACHMENTS_PER_ISSUE) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "An issue can have at most " + MAX_ATTACHMENTS_PER_ISSUE + " attachments");
         }
 
         final String original = file.getOriginalFilename();

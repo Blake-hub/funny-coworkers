@@ -226,6 +226,7 @@ function CardEditDialog({ card, canEdit = false, startEditing = false, onSave, o
               <input
                 type="text"
                 value={title}
+                maxLength={255}
                 onChange={(e) => setTitle(e.target.value)}
                 className="flex-1 min-w-0 px-2 py-1.5 border border-gray-200 rounded text-sm focus:ring-1 focus:ring-gray-300 focus:outline-none"
                 autoFocus
@@ -240,6 +241,7 @@ function CardEditDialog({ card, canEdit = false, startEditing = false, onSave, o
             {isEditing ? (
               <textarea
                 value={description}
+                maxLength={20000}
                 onChange={(e) => setDescription(e.target.value)}
                 className="w-full flex-1 px-2 py-1.5 border border-gray-200 rounded text-sm focus:ring-1 focus:ring-gray-300 focus:outline-none resize-none min-h-[120px]"
               />
@@ -931,6 +933,7 @@ export default function RetroDetailPage() {
                 <input
                   type="text"
                   value={titleDraft}
+                  maxLength={255}
                   onChange={(e) => setTitleDraft(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') handleSaveTitle();
@@ -1065,6 +1068,7 @@ export default function RetroDetailPage() {
                           <input
                             type="text"
                             value={columnNameDraft}
+                            maxLength={255}
                             onChange={(e) => setColumnNameDraft(e.target.value)}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') handleRenameColumn(col.id);
@@ -1129,6 +1133,7 @@ export default function RetroDetailPage() {
                             <div className="bg-white border border-gray-200 rounded-lg p-2">
                               <textarea
                                 value={newCardTitle}
+                                maxLength={255}
                                 onChange={(e) => setNewCardTitle(e.target.value)}
                                 onKeyDown={(e) => {
                                   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleAddCard(col.id); }
@@ -1168,6 +1173,7 @@ export default function RetroDetailPage() {
                       <input
                         type="text"
                         value={newColumnName}
+                        maxLength={255}
                         onChange={(e) => setNewColumnName(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') handleAddColumn();

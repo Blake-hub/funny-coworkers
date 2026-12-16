@@ -4,6 +4,7 @@ import com.blake.pmis.entity.User;
 import com.blake.pmis.entity.enumeration.PatentCategory;
 import com.blake.pmis.entity.enumeration.PatentStatus;
 import com.blake.pmis.entity.enumeration.PatentType;
+import com.blake.pmis.patent.dto.PatentCommentRequest;
 import com.blake.pmis.patent.dto.PatentDetailDTO;
 import com.blake.pmis.patent.dto.PatentListDTO;
 import com.blake.pmis.patent.service.PatentAdminService;
@@ -11,6 +12,7 @@ import com.blake.pmis.patent.service.PatentService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.UrlResource;
@@ -29,6 +31,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -49,6 +52,13 @@ public class PatentController {
     private User getCurrentUser() {
         final Object principal = SecurityContextHolder.getContext().getAuthentication().getPrincipal();
         return principal instanceof User user ? user : null;
+    }
+
+    private void requireMaxLength(String value, int max, String field) {
+        if (value != null && value.length() > max) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    field + " must be less than " + max + " characters");
+        }
     }
 
     @GetMapping
@@ -79,6 +89,8 @@ public class PatentController {
         if (user == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
+        requireMaxLength(title, 255, "Title");
+        requireMaxLength(inventorsJson, 20000, "Inventors");
         final List<String> inventors = parseInventors(inventorsJson);
         final PatentDetailDTO detail = patentService.create(user, title, inventors, file, patentCategory);
         return ResponseEntity.status(HttpStatus.CREATED).body(detail);
@@ -105,6 +117,8 @@ public class PatentController {
         if (user == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
+        requireMaxLength(title, 255, "Title");
+        requireMaxLength(inventorsJson, 20000, "Inventors");
         final List<String> inventors = parseInventors(inventorsJson);
         return ResponseEntity.ok(patentService.update(user, id, title, inventors, file, patentCategory));
     }
@@ -122,6 +136,8 @@ public class PatentController {
         if (user == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
+        requireMaxLength(applicationNumber, 100, "Application number");
+        requireMaxLength(certificateNumber, 100, "Certificate number");
         return ResponseEntity.ok(patentService.transition(user, id, toStatus, eventDate,
                 applicationNumber, certificateNumber, applicationType, file));
     }
@@ -139,13 +155,12 @@ public class PatentController {
     @PostMapping("/{id}/comments")
     @Operation(summary = "Add a manual comment")
     public ResponseEntity<?> addComment(@PathVariable Long id,
-                                        @RequestBody Map<String, String> body) {
+                                        @Valid @RequestBody PatentCommentRequest body) {
         final User user = getCurrentUser();
         if (user == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
-        return ResponseEntity.ok(patentService.addComment(user, id,
-                body != null ? body.get("content") : null));
+        return ResponseEntity.ok(patentService.addComment(user, id, body.getContent()));
     }
 
     @DeleteMapping("/{id}")

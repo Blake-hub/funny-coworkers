@@ -469,6 +469,7 @@ export default function RetroListPage() {
                     type="text"
                     placeholder={t('retro.create.boardTitlePlaceholder')}
                     value={createForm.title}
+                    maxLength={255}
                     onChange={(e) => setCreateForm({ ...createForm, title: e.target.value })}
                     className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-1 focus:ring-gray-300 focus:outline-none"
                     autoFocus
@@ -481,6 +482,7 @@ export default function RetroListPage() {
                   <textarea
                     placeholder={t('retro.create.boardDescription')}
                     value={createForm.description}
+                    maxLength={100000}
                     onChange={(e) => setCreateForm({ ...createForm, description: e.target.value })}
                     rows={2}
                     className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm focus:ring-1 focus:ring-gray-300 focus:outline-none resize-none"

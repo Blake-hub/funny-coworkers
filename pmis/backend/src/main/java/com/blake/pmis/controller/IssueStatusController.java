@@ -4,6 +4,7 @@ import com.blake.pmis.dto.IssueStatusDefinitionDTO;
 import com.blake.pmis.service.IssueStatusService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -33,7 +34,7 @@ public class IssueStatusController {
 
     @PostMapping
     @Operation(summary = "Create a new issue status")
-    public ResponseEntity<IssueStatusDefinitionDTO> createStatus(@RequestBody IssueStatusDefinitionDTO dto) {
+    public ResponseEntity<IssueStatusDefinitionDTO> createStatus(@Valid @RequestBody IssueStatusDefinitionDTO dto) {
         return ResponseEntity.ok(issueStatusService.createStatus(dto));
     }
 
@@ -41,7 +42,7 @@ public class IssueStatusController {
     @Operation(summary = "Update an issue status")
     public ResponseEntity<IssueStatusDefinitionDTO> updateStatus(
             @PathVariable Long id,
-            @RequestBody IssueStatusDefinitionDTO dto) {
+            @Valid @RequestBody IssueStatusDefinitionDTO dto) {
         return ResponseEntity.ok(issueStatusService.updateStatus(id, dto));
     }
 

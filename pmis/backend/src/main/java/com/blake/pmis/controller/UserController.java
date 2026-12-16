@@ -15,6 +15,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Map;
@@ -24,6 +25,8 @@ import java.util.Map;
 @RequiredArgsConstructor
 @Tag(name = "Users", description = "User management and authentication APIs")
 public class UserController {
+
+    private static final int MAX_BATCH_IMPORT_SIZE = 500;
 
     private final UserService userService;
     private final UserPreferenceService userPreferenceService;
@@ -91,6 +94,16 @@ public class UserController {
         Integer orgId = (Integer) request.get("organizationId");
         if (emails == null || emails.isEmpty()) {
             throw new RuntimeException("Emails list is required");
+        }
+        if (emails.size() > MAX_BATCH_IMPORT_SIZE) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "At most " + MAX_BATCH_IMPORT_SIZE + " emails can be imported at once");
+        }
+        for (String email : emails) {
+            if (email == null || email.length() > 100) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Each email must be at most 100 characters");
+            }
         }
         Long organizationId = orgId != null ? orgId.longValue() : 1L;
         List<UserDTO> created = userService.batchCreateUsers(emails, organizationId);

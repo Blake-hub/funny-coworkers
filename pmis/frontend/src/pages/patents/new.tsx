@@ -199,6 +199,7 @@ export default function PatentNew() {
                 <input
                   type="text"
                   value={title}
+                  maxLength={255}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder={t('patents.new.patentNamePlaceholder')}
                   className="flex-1 px-2 py-1.5 text-sm border border-gray-200 rounded focus:outline-none focus:border-gray-400"

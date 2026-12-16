@@ -7,6 +7,9 @@ interface DepartmentTreeNode extends DepartmentResponse {
   children: DepartmentTreeNode[];
 }
 
+const MAX_CSV_FILE_SIZE = 1024 * 1024; // 1MB
+const MAX_IMPORT_EMAILS = 500;
+
 function getCookie(name: string): string | null {
   if (typeof window === 'undefined') return null;
   const value = `; ${document.cookie}`;
@@ -116,6 +119,11 @@ export default function OrganizationTab() {
   const handleCsvFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > MAX_CSV_FILE_SIZE) {
+      alert('The import file is too large. Please keep it under 1MB.');
+      e.target.value = '';
+      return;
+    }
     setCsvFileName(file.name);
     const reader = new FileReader();
     reader.onload = (ev) => {
@@ -123,8 +131,15 @@ export default function OrganizationTab() {
       const emails = text
         .split(/[\r\n,;]+/)
         .map(s => s.trim().toLowerCase())
-        .filter(s => s.includes('@') && s.includes('.'));
-      setCsvEmails(Array.from(new Set(emails)));
+        .filter(s => s.includes('@') && s.includes('.') && s.length <= 100);
+      const unique = Array.from(new Set(emails));
+      if (unique.length > MAX_IMPORT_EMAILS) {
+        alert(`At most ${MAX_IMPORT_EMAILS} emails can be imported at once. Please split the file.`);
+        setCsvEmails([]);
+        setCsvFileName('');
+        return;
+      }
+      setCsvEmails(unique);
       setImportResult(null);
     };
     reader.readAsText(file);

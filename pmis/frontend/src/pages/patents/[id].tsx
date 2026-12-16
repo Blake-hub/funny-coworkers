@@ -418,6 +418,7 @@ export default function PatentDetail() {
                 <div className="flex items-end gap-2">
                   <textarea
                     value={comment}
+                    maxLength={20000}
                     onChange={(e) => setComment(e.target.value)}
                     placeholder={t('patents.detail.commentPlaceholder')}
                     rows={2}

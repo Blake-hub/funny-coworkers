@@ -268,6 +268,7 @@ export default function CreateIssueDialog({
             type="text"
             placeholder="Issue title"
             value={newIssue.title}
+            maxLength={255}
             onChange={(e) => setNewIssue({ ...newIssue, title: e.target.value })}
             className="w-full text-lg font-semibold border-0 px-0 py-0 focus:ring-0 focus:outline-none placeholder-gray-400"
             autoFocus

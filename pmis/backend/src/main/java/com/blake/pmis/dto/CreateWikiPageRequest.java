@@ -17,8 +17,10 @@ public class CreateWikiPageRequest {
     @Size(max = 200, message = "Title must be less than 200 characters")
     private String title;
 
+    @Size(max = 2000000, message = "Content must be less than 2000000 characters")
     private String contentHtml;
 
+    @Size(max = 2000000, message = "Content must be less than 2000000 characters")
     private String contentJson;
 
     private Long parentPageId;

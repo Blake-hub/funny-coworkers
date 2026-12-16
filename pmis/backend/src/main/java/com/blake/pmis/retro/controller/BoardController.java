@@ -5,6 +5,7 @@ import com.blake.pmis.retro.dto.*;
 import com.blake.pmis.retro.service.BoardService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -31,7 +32,7 @@ public class BoardController {
 
     @PostMapping
     @Operation(summary = "Create a new retrospective board")
-    public ResponseEntity<BoardDTO> createBoard(@RequestBody CreateBoardRequest req) {
+    public ResponseEntity<BoardDTO> createBoard(@Valid @RequestBody CreateBoardRequest req) {
         User currentUser = getCurrentUser();
         if (currentUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
@@ -62,7 +63,7 @@ public class BoardController {
 
     @PutMapping("/{id}")
     @Operation(summary = "Update a board (owner only)")
-    public ResponseEntity<BoardDTO> updateBoard(@PathVariable Long id, @RequestBody UpdateBoardRequest req) {
+    public ResponseEntity<BoardDTO> updateBoard(@PathVariable Long id, @Valid @RequestBody UpdateBoardRequest req) {
         User currentUser = getCurrentUser();
         if (currentUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
@@ -94,7 +95,7 @@ public class BoardController {
 
     @PostMapping("/{id}/participants")
     @Operation(summary = "Invite participants (owner only)")
-    public ResponseEntity<Void> inviteParticipants(@PathVariable Long id, @RequestBody InviteRequest req) {
+    public ResponseEntity<Void> inviteParticipants(@PathVariable Long id, @Valid @RequestBody InviteRequest req) {
         User currentUser = getCurrentUser();
         if (currentUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();

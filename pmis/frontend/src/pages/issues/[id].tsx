@@ -12,6 +12,9 @@ import hljs from 'highlight.js/lib/common';
 import type { GetServerSidePropsContext, GetServerSidePropsResult } from 'next';
 
 const ISSUE_KEY_PATTERN = /^([A-Za-z0-9]{2,10})-(\d+)$/;
+const MAX_ATTACHMENT_SIZE = 50 * 1024 * 1024;
+const MAX_ATTACHMENTS_PER_ISSUE = 20;
+const MAX_COMMENT_LENGTH = 50000;
 
 export async function getServerSideProps(context: GetServerSidePropsContext): Promise<GetServerSidePropsResult<{ issueId: string }>> {
   const token = context.req.cookies['pmis-token'];
@@ -449,6 +452,20 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
 
   const handleAttachmentUpload = async (file: File | null | undefined) => {
     if (!issue || !file || attachmentBusy) return;
+    if (file.size > MAX_ATTACHMENT_SIZE) {
+      addToast('error', t('issues.attachTooLarge'));
+      if (attachmentInputRef.current) {
+        attachmentInputRef.current.value = '';
+      }
+      return;
+    }
+    if (attachments.length >= MAX_ATTACHMENTS_PER_ISSUE) {
+      addToast('error', t('issues.attachLimitReached'));
+      if (attachmentInputRef.current) {
+        attachmentInputRef.current.value = '';
+      }
+      return;
+    }
     setAttachmentBusy(true);
     try {
       const created = await issueApi.uploadIssueAttachment(issue.id, file);
@@ -533,6 +550,10 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
 
   const handlePostComment = async () => {
     if (!issue || postingComment || !valueHasContent(commentContent)) return;
+    if (commentContent.length > MAX_COMMENT_LENGTH) {
+      addToast('error', t('issues.commentTooLong'));
+      return;
+    }
     setPostingComment(true);
     try {
       const created = await issueApi.createIssueComment(issue.id, commentContent);
@@ -563,6 +584,10 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
 
   const handleSaveComment = async () => {
     if (!issue || editingCommentId === null || commentBusyId !== null || !valueHasContent(editingCommentContent)) return;
+    if (editingCommentContent.length > MAX_COMMENT_LENGTH) {
+      addToast('error', t('issues.commentTooLong'));
+      return;
+    }
     setCommentBusyId(editingCommentId);
     try {
       const updated = await issueApi.updateIssueComment(issue.id, editingCommentId, editingCommentContent);
@@ -902,6 +927,7 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
                   <input
                     type="text"
                     value={editValue}
+                    maxLength={255}
                     onChange={(e) => setEditValue(e.target.value)}
                     onBlur={handleSaveEdit}
                     className="flex-1 text-lg font-semibold border-0 px-0 py-0 focus:ring-0 focus:outline-none bg-transparent"

@@ -14,5 +14,7 @@ public interface IssueAttachmentRepository extends JpaRepository<IssueAttachment
 
     Optional<IssueAttachment> findByIdAndIssueId(Long id, Long issueId);
 
+    long countByIssueId(Long issueId);
+
     void deleteByIssueId(Long issueId);
 }

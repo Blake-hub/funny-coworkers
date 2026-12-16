@@ -7,6 +7,7 @@ import com.blake.pmis.retro.dto.UpdateColumnRequest;
 import com.blake.pmis.retro.service.BoardColumnService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -33,7 +34,7 @@ public class BoardColumnController {
 
     @PostMapping
     @Operation(summary = "Create a new column (owner only)")
-    public ResponseEntity<ColumnDTO> createColumn(@RequestBody CreateColumnRequest req) {
+    public ResponseEntity<ColumnDTO> createColumn(@Valid @RequestBody CreateColumnRequest req) {
         User currentUser = getCurrentUser();
         if (currentUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
@@ -53,7 +54,7 @@ public class BoardColumnController {
 
     @PutMapping("/{id}")
     @Operation(summary = "Update a column (owner only)")
-    public ResponseEntity<ColumnDTO> updateColumn(@PathVariable Long id, @RequestBody UpdateColumnRequest req) {
+    public ResponseEntity<ColumnDTO> updateColumn(@PathVariable Long id, @Valid @RequestBody UpdateColumnRequest req) {
         User currentUser = getCurrentUser();
         if (currentUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();

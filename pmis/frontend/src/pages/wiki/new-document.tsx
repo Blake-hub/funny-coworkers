@@ -270,6 +270,7 @@ export default function NewDocument() {
               <input
                 type="text"
                 value={title}
+                maxLength={200}
                 onChange={(e) => {
                   setTitle(e.target.value);
                   if (titleError) setTitleError(null);

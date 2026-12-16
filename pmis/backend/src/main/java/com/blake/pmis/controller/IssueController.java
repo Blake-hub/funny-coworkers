@@ -111,7 +111,7 @@ public class IssueController {
 
     @PostMapping
     @Operation(summary = "Create a new issue")
-    public ResponseEntity<IssueDTO> createIssue(@RequestBody CreateIssueDTO dto) {
+    public ResponseEntity<IssueDTO> createIssue(@Valid @RequestBody CreateIssueDTO dto) {
         User currentUser = getCurrentUser();
         if (currentUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
@@ -123,7 +123,7 @@ public class IssueController {
     @Operation(summary = "Update an issue")
     public ResponseEntity<IssueDTO> updateIssue(
             @PathVariable Long id,
-            @RequestBody UpdateIssueDTO dto) {
+            @Valid @RequestBody UpdateIssueDTO dto) {
         User currentUser = getCurrentUser();
         if (currentUser == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
