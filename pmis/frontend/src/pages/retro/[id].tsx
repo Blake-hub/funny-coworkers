@@ -70,7 +70,10 @@ interface SortableCardProps {
 
 function SortableCard({ card, isEnded, canEdit, sortLocked = false, onVote, onEdit, onDelete, onOpen }: SortableCardProps) {
   const { t } = useTranslation();
-  const dragDisabled = isEnded || sortLocked || !canEdit;
+  // Moving/reordering is a board-level action: every participant may drag any
+  // card while the board is active. Content editing stays restricted to the
+  // creator/owner (handled by the pencil/trash buttons).
+  const dragDisabled = isEnded || sortLocked;
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: `card-${card.id}`, disabled: dragDisabled });
 
   const style = {
@@ -87,7 +90,7 @@ function SortableCard({ card, isEnded, canEdit, sortLocked = false, onVote, onEd
       {...listeners}
       onClick={() => onOpen(card)}
       title={t('retro.detail.cardDetail')}
-      className={`bg-white border border-gray-200 rounded-lg p-2.5 mb-2 shadow-sm hover:shadow-md hover:border-gray-300 transition-shadow group h-36 flex flex-col ${dragDisabled ? (isEnded ? 'cursor-pointer' : 'cursor-default') : 'cursor-grab active:cursor-grabbing'}`}
+      className={`bg-white border border-gray-200 rounded-lg p-2.5 mb-2 shadow-sm hover:shadow-md hover:border-gray-300 transition-shadow group h-36 flex flex-col select-none ${dragDisabled ? (isEnded ? 'cursor-pointer' : 'cursor-default') : 'cursor-grab active:cursor-grabbing'}`}
     >
       <div className="flex items-start justify-between gap-2">
         <p className="text-sm font-medium text-gray-800 flex-1 break-words line-clamp-2">{card.title}</p>

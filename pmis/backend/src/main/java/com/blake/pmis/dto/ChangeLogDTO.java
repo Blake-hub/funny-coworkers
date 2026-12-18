@@ -11,12 +11,18 @@ import java.time.LocalDateTime;
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
-public class IssueChangeLogDTO {
+public class ChangeLogDTO {
     private Long id;
-    private String fieldChanged;
+    private String entityType;
+    private Long entityId;
+    private String action;
+    private String fieldName;
     private String oldValue;
     private String newValue;
+    private String oldDisplay;
+    private String newDisplay;
+    private Long versionId;
     private Long userId;
     private String userName;
-    private LocalDateTime timestamp;
+    private LocalDateTime changedAt;
 }

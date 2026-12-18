@@ -11,6 +11,7 @@ export type Dictionary = {
   notifications: DictNode;
   login: DictNode;
   common: DictNode;
+  history: DictNode;
   dashboard: DictNode;
   retro: {
     list: DictNode;

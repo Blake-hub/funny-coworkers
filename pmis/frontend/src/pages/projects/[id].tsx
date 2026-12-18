@@ -5,6 +5,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import Layout from '@/components/Layout/Layout';
 import RichTextEditor, { valueHasContent } from '@/components/RichTextEditor';
+import ChangeHistory from '@/components/ChangeHistory';
 import { projectApi, milestoneApi, userApi, issueApi, issueStatusApi, type ProjectResponse, type MilestoneResponse, type UserResponse, type LabelResponse, type IssueResponse, type IssueStatusResponse } from '@/services/api';
 import { ArrowLeft, Check, X, ChevronLeft, ChevronRight, Calendar, Users, Tag, Clock, Play, AlertCircle, Minus, ArrowUp, ArrowDown, AlertTriangle, Plus, ChevronDown, Save, Inbox, Pencil } from 'lucide-react';
 import type { GetServerSidePropsContext, GetServerSidePropsResult } from 'next';
@@ -41,7 +42,12 @@ export default function ProjectDetail({ projectId }: { projectId: string }) {
   const { isAuthenticated, loading: authLoading } = useAuth();
   const { addToast } = useToast();
 
-  const activeTab = router.isReady && router.query.tab === 'issues' ? 'issues' : 'overview';
+  const activeTab: 'overview' | 'issues' | 'history' =
+    router.isReady && router.query.tab === 'issues'
+      ? 'issues'
+      : router.isReady && router.query.tab === 'history'
+        ? 'history'
+        : 'overview';
   const [projectIssues, setProjectIssues] = useState<IssueResponse[]>([]);
   const [issueStatuses, setIssueStatuses] = useState<IssueStatusResponse[]>([]);
   const [issuesLoading, setIssuesLoading] = useState(false);
@@ -56,7 +62,6 @@ export default function ProjectDetail({ projectId }: { projectId: string }) {
   const [cardExpandedStates, setCardExpandedStates] = useState({
     properties: true,
     progress: true,
-    updates: true,
   });
   
   const [editingField, setEditingField] = useState<string | null>(null);
@@ -113,7 +118,7 @@ export default function ProjectDetail({ projectId }: { projectId: string }) {
     return () => { cancelled = true; };
   }, [activeTab, projectId, authLoading, isAuthenticated]);
 
-  const switchTab = (tab: 'overview' | 'issues') => {
+  const switchTab = (tab: 'overview' | 'issues' | 'history') => {
     router.push(
       { pathname: router.pathname, query: { ...router.query, tab } },
       undefined,
@@ -227,7 +232,7 @@ export default function ProjectDetail({ projectId }: { projectId: string }) {
     return null;
   };
 
-  const toggleCard = (cardName: 'properties' | 'progress' | 'updates') => {
+  const toggleCard = (cardName: 'properties' | 'progress') => {
     setCardExpandedStates(prev => ({
       ...prev,
       [cardName]: !prev[cardName],
@@ -543,6 +548,17 @@ export default function ProjectDetail({ projectId }: { projectId: string }) {
           >
             {t('projects.tabIssues')}
           </button>
+          <button
+            onClick={() => switchTab('history')}
+            className={`py-2 text-sm transition-colors ${
+              activeTab === 'history'
+                ? 'text-gray-900 font-medium border-b-2 border-gray-700'
+                : 'text-gray-500 hover:text-gray-700'
+            }`}
+            data-testid="project-tab-history"
+          >
+            {t('history.title')}
+          </button>
         </div>
 
         {activeTab === 'issues' && (
@@ -614,8 +630,16 @@ export default function ProjectDetail({ projectId }: { projectId: string }) {
           </div>
         )}
 
+        {activeTab === 'history' && (
+          <div className="flex-1 overflow-y-auto">
+            <div className="px-8 py-6">
+              <ChangeHistory entityType="PROJECT" entityId={project.id} />
+            </div>
+          </div>
+        )}
+
         {/* Content Area */}
-        <div className={`flex-1 flex overflow-hidden ${activeTab === 'issues' ? 'hidden' : ''}`}>
+        <div className={`flex-1 flex overflow-hidden ${activeTab !== 'overview' ? 'hidden' : ''}`}>
           {/* Left Panel - 70% Width */}
           <div className={`flex-1 overflow-y-auto transition-all duration-300 ${isRightPanelCollapsed ? 'w-full' : 'w-[70%]'}`}>
             <div className="px-8 py-6 space-y-4">
@@ -1121,24 +1145,6 @@ export default function ProjectDetail({ projectId }: { projectId: string }) {
                         className="bg-gray-600 h-2 rounded-full transition-all duration-500"
                         style={{ width: `${progressPercent}%` }}
                       />
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Updates Card */}
-              <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
-                <button
-                  onClick={() => toggleCard('updates')}
-                  className="w-full flex items-center justify-between px-4 py-3 hover:bg-gray-50 transition-colors"
-                >
-                  <span className="text-sm font-medium text-gray-800">{t('common.updates')}</span>
-                  <ChevronDown className={`w-4 h-4 text-gray-400 transition-transform ${cardExpandedStates.updates ? 'rotate-180' : ''}`} />
-                </button>
-                {cardExpandedStates.updates && (
-                  <div className="px-4 pb-4">
-                    <div className="text-sm text-gray-500 py-4 text-center">
-                      {t('common.noUpdates')}
                     </div>
                   </div>
                 )}

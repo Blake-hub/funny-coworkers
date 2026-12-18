@@ -1,29 +1,29 @@
 package com.blake.pmis.service;
 
 import com.blake.pmis.dto.CreateIssueDTO;
-import com.blake.pmis.dto.IssueChangeLogDTO;
 import com.blake.pmis.dto.IssueDTO;
 import com.blake.pmis.dto.IssueKeyResolutionDTO;
 import com.blake.pmis.dto.UpdateIssueDTO;
 import com.blake.pmis.entity.Issue;
-import com.blake.pmis.entity.IssueChangeLog;
 import com.blake.pmis.entity.IssueKey;
 import com.blake.pmis.entity.Project;
 import com.blake.pmis.entity.ProjectTeam;
 import com.blake.pmis.entity.Team;
 import com.blake.pmis.entity.TeamMember;
 import com.blake.pmis.entity.User;
+import com.blake.pmis.entity.enumeration.ChangeAction;
+import com.blake.pmis.entity.enumeration.ChangeEntityType;
 import com.blake.pmis.entity.enumeration.Role;
 import com.blake.pmis.exception.TeamProjectConflictException;
 import com.blake.pmis.repository.IssueAttachmentRepository;
 import com.blake.pmis.repository.IssueCommentRepository;
-import com.blake.pmis.repository.IssueChangeLogRepository;
 import com.blake.pmis.repository.IssueFollowerRepository;
 import com.blake.pmis.repository.IssueKeyRepository;
 import com.blake.pmis.repository.IssueLinkRepository;
 import com.blake.pmis.repository.IssueMentionRepository;
 import com.blake.pmis.repository.IssueReactionRepository;
 import com.blake.pmis.repository.IssueRepository;
+import com.blake.pmis.repository.IssueStatusDefinitionRepository;
 import com.blake.pmis.repository.ProjectRepository;
 import com.blake.pmis.repository.ProjectTeamRepository;
 import com.blake.pmis.repository.TeamIssueCounterRepository;
@@ -31,6 +31,7 @@ import com.blake.pmis.repository.TeamMemberRepository;
 import com.blake.pmis.repository.TeamRepository;
 import com.blake.pmis.repository.UserRepository;
 import com.blake.pmis.entity.TeamIssueCounter;
+import com.blake.pmis.util.TextDiffUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -63,10 +64,11 @@ public class IssueService {
     private final IssueAttachmentRepository issueAttachmentRepository;
     private final IssueLinkRepository issueLinkRepository;
     private final IssueReactionRepository issueReactionRepository;
-    private final IssueChangeLogRepository issueChangeLogRepository;
     private final IssueFollowerRepository issueFollowerRepository;
     private final IssueMentionRepository issueMentionRepository;
+    private final IssueStatusDefinitionRepository issueStatusDefinitionRepository;
     private final IssueEngagementService issueEngagementService;
+    private final ChangeLogService changeLogService;
 
     private static final String ACTION_ADD_TEAM = "ADD_TEAM_TO_PROJECT";
     private static final String ACTION_DETACH_PROJECT = "DETACH_PROJECT";
@@ -222,6 +224,15 @@ public class IssueService {
 
         Issue saved = issueRepository.save(issue);
 
+        Long actorId = currentUser != null ? currentUser.getId() : null;
+        Long initialVersionId = null;
+        if (saved.getDescription() != null && !saved.getDescription().isBlank()) {
+            initialVersionId = changeLogService.captureVersion(
+                    ChangeEntityType.ISSUE, saved.getId(), saved.getDescription(), null, actorId);
+        }
+        changeLogService.record(ChangeEntityType.ISSUE, saved.getId(), ChangeAction.CREATE,
+                null, null, saved.getTitle(), null, saved.getTitle(), initialVersionId, actorId);
+
         issueKeyRepository.save(IssueKey.builder()
                 .issueId(saved.getId())
                 .teamId(team.getId())
@@ -254,6 +265,7 @@ public class IssueService {
     public IssueDTO updateIssue(Long id, UpdateIssueDTO dto, User currentUser) {
         Issue issue = issueRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Issue not found with id: " + id));
+        Long actorId = currentUser != null ? currentUser.getId() : null;
 
         boolean teamProvided = dto.getTeamId() != null;
         boolean projectProvided = dto.getProjectId() != null;
@@ -301,57 +313,74 @@ public class IssueService {
             }
             issue.setTeam(finalTeam);
             issue.setProject(finalProject);
-            recordChange(issue, currentUser, "teamId",
+            changeLogService.recordField(ChangeEntityType.ISSUE, id, "teamId",
                     previousTeam == null ? null : previousTeam.getIdentifier(),
-                    finalTeam == null ? null : finalTeam.getIdentifier());
-            recordChange(issue, currentUser, "projectId",
+                    finalTeam == null ? null : finalTeam.getIdentifier(), actorId);
+            changeLogService.recordField(ChangeEntityType.ISSUE, id, "projectId",
                     previousProject == null ? null : previousProject.getName(),
-                    finalProject == null ? null : finalProject.getName());
+                    finalProject == null ? null : finalProject.getName(), actorId);
         }
 
         if (dto.getTitle() != null) {
             String oldTitle = issue.getTitle();
             issue.setTitle(dto.getTitle());
-            recordChange(issue, currentUser, "title", oldTitle, dto.getTitle());
+            changeLogService.recordField(ChangeEntityType.ISSUE, id, "title", oldTitle, dto.getTitle(), actorId);
         }
         boolean descriptionChanged = false;
         if (dto.getDescription() != null) {
-            boolean sameDescription = Objects.equals(issue.getDescription(), dto.getDescription());
+            String previousDescription = issue.getDescription();
+            boolean sameDescription = Objects.equals(previousDescription, dto.getDescription());
             issue.setDescription(dto.getDescription());
             descriptionChanged = true;
             if (!sameDescription) {
-                recordChange(issue, currentUser, "description", null, null);
+                // Keep the pre-change body when this issue has no snapshot yet, so
+                // the first revision after enabling history stays reviewable.
+                if (!changeLogService.hasVersion(ChangeEntityType.ISSUE, id)
+                        && previousDescription != null && !previousDescription.isBlank()) {
+                    changeLogService.captureVersion(ChangeEntityType.ISSUE, id, previousDescription, null, actorId);
+                }
+                Long versionId = changeLogService.captureVersion(
+                        ChangeEntityType.ISSUE, id, dto.getDescription(), null, actorId);
+                String diff = TextDiffUtil.diffHtml(previousDescription, dto.getDescription());
+                changeLogService.record(ChangeEntityType.ISSUE, id, ChangeAction.UPDATE, "description",
+                        null, null, null, diff, versionId, actorId);
             }
         }
         if (dto.getStatusId() != null) {
-            String oldStatus = issue.getStatusId() == null ? null : String.valueOf(issue.getStatusId());
+            Integer oldStatusId = issue.getStatusId();
             issue.setStatusId(dto.getStatusId());
-            recordChange(issue, currentUser, "statusId", oldStatus, String.valueOf(dto.getStatusId()));
+            changeLogService.recordField(ChangeEntityType.ISSUE, id, "statusId",
+                    oldStatusId == null ? null : String.valueOf(oldStatusId),
+                    String.valueOf(dto.getStatusId()),
+                    statusName(oldStatusId), statusName(dto.getStatusId()), actorId);
         }
         if (dto.getAssigneeId() != null) {
             User assignee = userRepository.findById(dto.getAssigneeId())
                     .orElseThrow(() -> new RuntimeException("User not found with id: " + dto.getAssigneeId()));
             String oldAssignee = issue.getAssignee() == null ? null : issue.getAssignee().getName();
             issue.setAssignee(assignee);
-            recordChange(issue, currentUser, "assigneeId", oldAssignee, assignee.getName());
+            changeLogService.recordField(ChangeEntityType.ISSUE, id, "assigneeId",
+                    oldAssignee, assignee.getName(), actorId);
         }
         if (dto.getPriorityId() != null) {
             String oldPriority = issue.getPriorityId() == null ? null : String.valueOf(issue.getPriorityId());
             issue.setPriorityId(dto.getPriorityId());
-            recordChange(issue, currentUser, "priorityId", oldPriority, String.valueOf(dto.getPriorityId()));
+            changeLogService.recordField(ChangeEntityType.ISSUE, id, "priorityId",
+                    oldPriority, String.valueOf(dto.getPriorityId()), actorId);
         }
         if (Boolean.TRUE.equals(dto.getClearDueDate())) {
             LocalDate oldDueDate = issue.getDueDate();
             if (oldDueDate != null) {
                 issue.setDueDate(null);
-                recordChange(issue, currentUser, "dueDate", oldDueDate.toString(), null);
+                changeLogService.recordField(ChangeEntityType.ISSUE, id, "dueDate",
+                        oldDueDate.toString(), null, actorId);
             }
         } else if (dto.getDueDate() != null) {
             LocalDate oldDueDate = issue.getDueDate();
             if (!Objects.equals(oldDueDate, dto.getDueDate())) {
                 issue.setDueDate(dto.getDueDate());
-                recordChange(issue, currentUser, "dueDate",
-                        oldDueDate == null ? null : oldDueDate.toString(), dto.getDueDate().toString());
+                changeLogService.recordField(ChangeEntityType.ISSUE, id, "dueDate",
+                        oldDueDate == null ? null : oldDueDate.toString(), dto.getDueDate().toString(), actorId);
             }
         }
 
@@ -366,11 +395,12 @@ public class IssueService {
     }
 
     @Transactional
-    public void deleteIssue(Long id) {
-        if (!issueRepository.existsById(id)) {
-            throw new RuntimeException("Issue not found with id: " + id);
-        }
-        issueChangeLogRepository.deleteByIssueId(id);
+    public void deleteIssue(Long id, User currentUser) {
+        Issue issue = issueRepository.findById(id)
+                .orElseThrow(() -> new RuntimeException("Issue not found with id: " + id));
+        changeLogService.record(ChangeEntityType.ISSUE, id, ChangeAction.DELETE,
+                null, null, issue.getTitle(), null, issue.getTitle(), null,
+                currentUser != null ? currentUser.getId() : null);
         issueAttachmentRepository.deleteByIssueId(id);
         issueLinkRepository.deleteByFromIssueId(id);
         issueLinkRepository.deleteByToIssueId(id);
@@ -378,50 +408,21 @@ public class IssueService {
         issueRepository.deleteById(id);
     }
 
-    @Transactional(readOnly = true)
-    public List<IssueChangeLogDTO> getChangeLogs(Long issueId) {
-        if (!issueRepository.existsById(issueId)) {
-            throw new RuntimeException("Issue not found with id: " + issueId);
-        }
-        return issueChangeLogRepository.findByIssueIdOrderByTimestampDesc(issueId).stream()
-                .map(log -> IssueChangeLogDTO.builder()
-                        .id(log.getId())
-                        .fieldChanged(log.getFieldChanged())
-                        .oldValue(log.getOldValue())
-                        .newValue(log.getNewValue())
-                        .userId(log.getUserId())
-                        .userName(userRepository.findById(log.getUserId())
-                                .map(User::getName).orElse(null))
-                        .timestamp(log.getTimestamp())
-                        .build())
-                .collect(Collectors.toList());
-    }
-
-    private void recordChange(Issue issue, User user, String field, String oldValue, String newValue) {
-        if (Objects.equals(oldValue, newValue)) {
-            return;
-        }
-        issueChangeLogRepository.save(IssueChangeLog.builder()
-                .issueId(issue.getId())
-                .userId(user.getId())
-                .fieldChanged(field)
-                .oldValue(truncate(oldValue))
-                .newValue(truncate(newValue))
-                .build());
-    }
-
-    private String truncate(String value) {
-        if (value == null) {
+    private String statusName(Integer statusId) {
+        if (statusId == null) {
             return null;
         }
-        return value.length() > 255 ? value.substring(0, 255) : value;
+        return issueStatusDefinitionRepository.findById(Long.valueOf(statusId))
+                .map(status -> status.getName())
+                .orElse(String.valueOf(statusId));
     }
 
     @Transactional
-    public IssueDTO updateIssueStatus(Long id, Integer statusId, Integer sortOrder) {
+    public IssueDTO updateIssueStatus(Long id, Integer statusId, Integer sortOrder, User currentUser) {
         Issue issue = issueRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Issue not found with id: " + id));
 
+        Integer oldStatusId = issue.getStatusId();
         issue.setStatusId(statusId);
         if (sortOrder != null) {
             issue.setSortOrder(sortOrder);
@@ -429,6 +430,12 @@ public class IssueService {
             Integer maxSortOrder = issueRepository.findMaxSortOrderByStatusId(statusId).orElse(-1);
             issue.setSortOrder(maxSortOrder + 1);
         }
+
+        changeLogService.recordField(ChangeEntityType.ISSUE, id, "statusId",
+                oldStatusId == null ? null : String.valueOf(oldStatusId),
+                statusId == null ? null : String.valueOf(statusId),
+                statusName(oldStatusId), statusName(statusId),
+                currentUser != null ? currentUser.getId() : null);
 
         Issue saved = issueRepository.save(issue);
         return convertToDTO(saved);

@@ -2,6 +2,7 @@ import { useEffect, useState, useRef } from 'react';
 import { useRouter } from 'next/router';
 import { useAuth } from '@/context/AuthContext';
 import Layout from '@/components/Layout/Layout';
+import ChangeHistory from '@/components/ChangeHistory';
 import { ArrowLeft, Edit3, Clock, User, Send, Trash2, ChevronRight, ChevronLeft } from 'lucide-react';
 import type { GetServerSidePropsContext, GetServerSidePropsResult } from 'next';
 import { wikiApi, WikiPageResponse, WikiCommentResponse, rewriteWikiMediaUrls } from '@/services/api';
@@ -40,6 +41,7 @@ export default function WikiPageView() {
   const [headings, setHeadings] = useState<Array<{ id: string; level: number; text: string }>>([]);
   const [expandedItems, setExpandedItems] = useState<Set<string>>(new Set(['all']));
   const [isRightPanelCollapsed, setIsRightPanelCollapsed] = useState(false);
+  const [activeTab, setActiveTab] = useState<'document' | 'history'>('document');
   const contentRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -365,6 +367,32 @@ export default function WikiPageView() {
           </div>
         </div>
 
+        {/* Tabs */}
+        <div className="bg-white border-b border-gray-200 px-6 flex items-center gap-4 mb-4">
+          <button
+            onClick={() => setActiveTab('document')}
+            className={`py-2 text-sm transition-colors ${
+              activeTab === 'document'
+                ? 'text-gray-900 font-medium border-b-2 border-gray-700'
+                : 'text-gray-500 hover:text-gray-700'
+            }`}
+            data-testid="wiki-tab-document"
+          >
+            {t('common.details')}
+          </button>
+          <button
+            onClick={() => setActiveTab('history')}
+            className={`py-2 text-sm transition-colors ${
+              activeTab === 'history'
+                ? 'text-gray-900 font-medium border-b-2 border-gray-700'
+                : 'text-gray-500 hover:text-gray-700'
+            }`}
+            data-testid="wiki-tab-history"
+          >
+            {t('history.title')}
+          </button>
+        </div>
+
         {/* Loading State */}
         {loading && (
           <div className="bg-white rounded-lg shadow-sm border border-gray-200 p-8 text-center">
@@ -390,7 +418,7 @@ export default function WikiPageView() {
           <div className="flex gap-0 overflow-hidden" style={{ height: 'calc(100vh - 180px)' }}>
             {/* Main Content */}
             <div className={`flex-1 overflow-y-auto transition-all duration-300 ${isRightPanelCollapsed ? 'w-full' : ''}`}>
-              <div className="bg-white rounded-lg shadow-sm border border-gray-200">
+              <div className={`bg-white rounded-lg shadow-sm border border-gray-200 ${activeTab === 'history' ? 'hidden' : ''}`}>
                 <div className="px-8 py-6">
                   {/* Title */}
                   <h1 className="text-3xl font-bold text-gray-800 mb-4">{page.title}</h1>
@@ -505,6 +533,12 @@ export default function WikiPageView() {
                 </div>
               </div>
             </div>
+
+            {activeTab === 'history' && (
+              <div className="flex-1 overflow-y-auto">
+                <ChangeHistory entityType="WIKI_PAGE" entityId={page.id} />
+              </div>
+            )}
 
             {/* Document Outline Sidebar */}
             {headings.length > 0 && (

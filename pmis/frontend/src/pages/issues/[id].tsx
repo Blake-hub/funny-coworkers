@@ -6,7 +6,8 @@ import { useTranslation } from 'react-i18next';
 import Layout from '@/components/Layout/Layout';
 import RichTextEditor, { valueHasContent } from '@/components/RichTextEditor';
 import TeamProjectConflictDialog, { ConflictOption } from '@/components/TeamProjectConflictDialog';
-import { issueApi, issueStatusApi, projectApi, userApi, teamApi, labelApi, type IssueAttachmentResponse, type IssueLinkResponse, type IssueReactionResponse, type IssueCommentResponse, type IssueChangeLogResponse, type IssueFollowStatus, type IssueResponse, type IssueStatusResponse, type LabelResponse, type ProjectResponse, type UserResponse, type TeamResponse, type UpdateIssueRequest, type ConflictResolution, type TeamProjectConflictData, isTeamProjectConflict } from '@/services/api';
+import ChangeHistory from '@/components/ChangeHistory';
+import { issueApi, issueStatusApi, projectApi, userApi, teamApi, labelApi, type IssueAttachmentResponse, type IssueLinkResponse, type IssueReactionResponse, type IssueCommentResponse, type IssueFollowStatus, type IssueResponse, type IssueStatusResponse, type LabelResponse, type ProjectResponse, type UserResponse, type TeamResponse, type UpdateIssueRequest, type ConflictResolution, type TeamProjectConflictData, isTeamProjectConflict } from '@/services/api';
 import { ArrowLeft, ChevronLeft, ChevronRight, ChevronDown, Calendar, User, Tag, Clock, AlertCircle, CheckCircle, AlertTriangle, Play, Pencil, Minus, Smile, Paperclip, Plus, Send, X, Bell, BellOff, Check, Trash2, Download } from 'lucide-react';
 import hljs from 'highlight.js/lib/common';
 import type { GetServerSidePropsContext, GetServerSidePropsResult } from 'next';
@@ -120,9 +121,9 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
   } | null>(null);
 
   const [isRightPanelCollapsed, setIsRightPanelCollapsed] = useState(false);
+  const [activeTab, setActiveTab] = useState<'details' | 'history'>('details');
   const [cardExpandedStates, setCardExpandedStates] = useState({
     properties: true,
-    updates: true,
   });
 
   const [editingField, setEditingField] = useState<string | null>(null);
@@ -136,7 +137,6 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
   const [showLabelDropdown, setShowLabelDropdown] = useState(false);
   const [labelSearch, setLabelSearch] = useState('');
   const [labelBusy, setLabelBusy] = useState(false);
-  const [changes, setChanges] = useState<IssueChangeLogResponse[]>([]);
   const [attachments, setAttachments] = useState<IssueAttachmentResponse[]>([]);
   const [attachmentBusy, setAttachmentBusy] = useState(false);
   const attachmentInputRef = useRef<HTMLInputElement | null>(null);
@@ -169,7 +169,6 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
       fetchFollowStatus();
       fetchIssueLabels();
       fetchAllLabels();
-      fetchChanges();
       fetchAttachments();
       fetchLinks();
       fetchAllIssues();
@@ -303,15 +302,6 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
       setAllLabels(data);
     } catch (error) {
       console.error('Failed to fetch labels:', error);
-    }
-  };
-
-  const fetchChanges = async () => {
-    try {
-      const data = await issueApi.getIssueChanges(parseInt(issueId));
-      setChanges(data);
-    } catch (error) {
-      console.error('Failed to fetch issue changes:', error);
     }
   };
 
@@ -637,7 +627,6 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
       action ? { ...payload, conflictResolution: action } : payload
     );
     setIssue(result);
-    fetchChanges();
     const keyChanged = result.teamId !== previousTeamId || result.teamIssueNumber !== previousNumber;
     if (keyChanged && result.teamIdentifier && result.teamIssueNumber != null) {
       addToast('success', t('issues.numberUpdated', {
@@ -753,7 +742,6 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
     try {
       const result = await issueApi.updateIssue(issue.id, { [editingField]: newValue });
       setIssue(result);
-      fetchChanges();
       addToast('success', t('common.changesSaved'));
     } catch (error) {
       console.error('Failed to update issue:', error);
@@ -831,24 +819,6 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
     return value;
   };
 
-  const renderChangeText = (change: IssueChangeLogResponse) => {
-    const fieldKey = `issues.field${change.fieldChanged.charAt(0).toUpperCase()}${change.fieldChanged.slice(1)}`;
-    const fieldLabel = t(fieldKey);
-    const oldValue = formatChangeValue(change.fieldChanged, change.oldValue);
-    const newValue = formatChangeValue(change.fieldChanged, change.newValue);
-    const user = change.userName || t('common.unknown');
-    if (oldValue && newValue) {
-      return t('issues.changeFromTo', { user, field: fieldLabel, old: oldValue, new: newValue });
-    }
-    if (newValue) {
-      return t('issues.changeSet', { user, field: fieldLabel, value: newValue });
-    }
-    if (oldValue) {
-      return t('issues.changeCleared', { user, field: fieldLabel });
-    }
-    return t('issues.changeFieldUpdated', { user, field: fieldLabel });
-  };
-
   if (authLoading || isLoading || !issue) {
     return (
       <Layout>
@@ -917,7 +887,31 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
         <div className="flex-1 flex overflow-hidden">
           {/* Left Panel - Scrollable */}
           <div className={`flex-1 overflow-y-auto transition-all duration-300 ${isRightPanelCollapsed ? 'w-full' : 'w-[70%]'}`}>
-            <div className="px-8 py-6 space-y-4">
+            <div className="sticky top-0 z-10 bg-white border-b border-gray-200 px-8 flex items-center gap-1">
+              <button
+                onClick={() => setActiveTab('details')}
+                className={`px-3 py-2.5 text-sm border-b-2 transition-colors ${
+                  activeTab === 'details'
+                    ? 'border-gray-800 text-gray-900 font-medium'
+                    : 'border-transparent text-gray-500 hover:text-gray-700'
+                }`}
+                data-testid="issue-tab-details"
+              >
+                {t('common.details')}
+              </button>
+              <button
+                onClick={() => setActiveTab('history')}
+                className={`px-3 py-2.5 text-sm border-b-2 transition-colors ${
+                  activeTab === 'history'
+                    ? 'border-gray-800 text-gray-900 font-medium'
+                    : 'border-transparent text-gray-500 hover:text-gray-700'
+                }`}
+                data-testid="issue-tab-history"
+              >
+                {t('history.title')}
+              </button>
+            </div>
+            <div className={`px-8 py-6 space-y-4 ${activeTab === 'history' ? 'hidden' : ''}`}>
               {/* Issue Title */}
               <div className="flex items-start gap-3">
                 <span className="text-sm text-gray-400 font-mono mt-1">
@@ -1296,6 +1290,11 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
                 </div>
               </div>
             </div>
+            {activeTab === 'history' && (
+              <div className="px-8 py-6">
+                <ChangeHistory entityType="ISSUE" entityId={issue.id} formatValue={formatChangeValue} />
+              </div>
+            )}
           </div>
 
           {/* Right Panel - Static, no scroll */}
@@ -1614,43 +1613,6 @@ export default function IssueDetail({ issueId }: { issueId: string }) {
                       ))
                     )}
                   </div>
-                </div>
-
-                {/* Updates Card */}
-                <div className="bg-white rounded-lg border border-gray-200">
-                  <button
-                    onClick={() => toggleCard('updates')}
-                    className="w-full flex items-center justify-between px-4 py-3 hover:bg-gray-50 transition-colors"
-                  >
-                    <span className="text-sm font-medium text-gray-800">{t('common.updates')}</span>
-                    <ChevronDown className={`w-4 h-4 text-gray-400 transition-transform ${cardExpandedStates.updates ? 'rotate-180' : ''}`} />
-                  </button>
-                  {cardExpandedStates.updates && (
-                    <div className="px-4 pb-4">
-                      {changes.length === 0 ? (
-                        <div className="text-sm text-gray-500 text-center py-8">
-                          {t('common.noUpdates')}
-                        </div>
-                      ) : (
-                        <div className="space-y-3 pt-1">
-                          {changes.map(change => (
-                            <div key={change.id} className="text-xs text-gray-600 leading-5">
-                              <span>{renderChangeText(change)}</span>
-                              <div className="text-[11px] text-gray-400 mt-0.5">
-                                {new Date(change.timestamp).toLocaleDateString(dateLocale, {
-                                  year: 'numeric',
-                                  month: 'short',
-                                  day: 'numeric',
-                                  hour: '2-digit',
-                                  minute: '2-digit'
-                                })}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
                 </div>
               </div>
             </div>

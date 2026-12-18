@@ -8,12 +8,15 @@ import com.blake.pmis.entity.Notification;
 import com.blake.pmis.entity.User;
 import com.blake.pmis.entity.WikiFolder;
 import com.blake.pmis.entity.WikiPage;
+import com.blake.pmis.entity.enumeration.ChangeAction;
+import com.blake.pmis.entity.enumeration.ChangeEntityType;
 import com.blake.pmis.entity.enumeration.WikiVisibility;
 import com.blake.pmis.patent.repository.PatentSettingRepository;
 import com.blake.pmis.repository.UserRepository;
 import com.blake.pmis.repository.WikiFolderRepository;
 import com.blake.pmis.repository.WikiPageRepository;
 import com.blake.pmis.util.MentionExtractor;
+import com.blake.pmis.util.TextDiffUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -40,6 +43,7 @@ public class WikiPageService {
     private final NotificationService notificationService;
     private final PatentSettingRepository patentSettingRepository;
     private final com.blake.pmis.patent.service.PatentAdminService patentAdminService;
+    private final ChangeLogService changeLogService;
 
     private static final Pattern MENTION_LIKE_MARKER = Pattern.compile(
             "(?i)@|class\\s*=\\s*([\"'])[^\"']*\\bmention\\b|data-type\\s*=\\s*([\"'])mention"
@@ -206,6 +210,16 @@ public class WikiPageService {
         applyVisibility(wikiPage, request.getVisibility(), request.getTeamId(), currentUser);
 
         WikiPage savedWikiPage = wikiPageRepository.save(wikiPage);
+
+        Long actorId = currentUser.getId();
+        Long initialVersionId = null;
+        if (savedWikiPage.getContentHtml() != null || savedWikiPage.getContentJson() != null) {
+            initialVersionId = changeLogService.captureVersion(ChangeEntityType.WIKI_PAGE,
+                    savedWikiPage.getId(), savedWikiPage.getContentHtml(), savedWikiPage.getContentJson(), actorId);
+        }
+        changeLogService.record(ChangeEntityType.WIKI_PAGE, savedWikiPage.getId(), ChangeAction.CREATE,
+                null, null, savedWikiPage.getTitle(), null, savedWikiPage.getTitle(), initialVersionId, actorId);
+
         afterSaveProduceMentions(savedWikiPage, currentUser);
         return convertToDTO(savedWikiPage, currentUser);
     }
@@ -218,6 +232,15 @@ public class WikiPageService {
         if (!hasEditAccess(wikiPage, currentUser)) {
             throw new RuntimeException("No edit access to wiki page with id: " + id);
         }
+
+        String oldTitle = wikiPage.getTitle();
+        String oldContentHtml = wikiPage.getContentHtml();
+        String oldContentJson = wikiPage.getContentJson();
+        Boolean oldPublished = wikiPage.getIsPublished();
+        Long oldTeamId = wikiPage.getTeamId();
+        Long oldFolderId = wikiPage.getFolderId();
+        Long oldParentPageId = wikiPage.getParentPageId();
+        WikiVisibility oldVisibility = wikiPage.getVisibility();
 
         // Patent special case: the linked guide page must stay PUBLIC
         // (HTTP 409 via GlobalExceptionHandler).
@@ -265,8 +288,59 @@ public class WikiPageService {
         }
 
         WikiPage savedWikiPage = wikiPageRepository.save(wikiPage);
+
+        Long actorId = currentUser.getId();
+        changeLogService.recordField(ChangeEntityType.WIKI_PAGE, id, "title",
+                oldTitle, wikiPage.getTitle(), actorId);
+        if (!Objects.equals(oldContentHtml, wikiPage.getContentHtml())
+                || !Objects.equals(oldContentJson, wikiPage.getContentJson())) {
+            if (!changeLogService.hasVersion(ChangeEntityType.WIKI_PAGE, id)) {
+                changeLogService.captureVersion(ChangeEntityType.WIKI_PAGE, id,
+                        oldContentHtml, oldContentJson, actorId);
+            }
+            Long versionId = changeLogService.captureVersion(ChangeEntityType.WIKI_PAGE, id,
+                    wikiPage.getContentHtml(), wikiPage.getContentJson(), actorId);
+            String diff = TextDiffUtil.diffHtml(oldContentHtml, wikiPage.getContentHtml());
+            changeLogService.record(ChangeEntityType.WIKI_PAGE, id, ChangeAction.UPDATE, "content",
+                    null, null, null, diff, versionId, actorId);
+        }
+        changeLogService.recordField(ChangeEntityType.WIKI_PAGE, id, "published",
+                String.valueOf(oldPublished), String.valueOf(wikiPage.getIsPublished()), actorId);
+        changeLogService.recordField(ChangeEntityType.WIKI_PAGE, id, "teamId",
+                oldTeamId == null ? null : String.valueOf(oldTeamId),
+                wikiPage.getTeamId() == null ? null : String.valueOf(wikiPage.getTeamId()), actorId);
+        changeLogService.recordField(ChangeEntityType.WIKI_PAGE, id, "folderId",
+                oldFolderId == null ? null : String.valueOf(oldFolderId),
+                wikiPage.getFolderId() == null ? null : String.valueOf(wikiPage.getFolderId()),
+                folderName(oldFolderId), folderName(wikiPage.getFolderId()), actorId);
+        changeLogService.recordField(ChangeEntityType.WIKI_PAGE, id, "parentPageId",
+                oldParentPageId == null ? null : String.valueOf(oldParentPageId),
+                wikiPage.getParentPageId() == null ? null : String.valueOf(wikiPage.getParentPageId()),
+                pageTitle(oldParentPageId), pageTitle(wikiPage.getParentPageId()), actorId);
+        changeLogService.recordField(ChangeEntityType.WIKI_PAGE, id, "visibility",
+                oldVisibility == null ? null : oldVisibility.name(),
+                wikiPage.getVisibility() == null ? null : wikiPage.getVisibility().name(), actorId);
+
         afterSaveProduceMentions(savedWikiPage, currentUser);
         return convertToDTO(savedWikiPage, currentUser);
+    }
+
+    private String folderName(Long folderId) {
+        if (folderId == null) {
+            return null;
+        }
+        return wikiFolderRepository.findById(folderId)
+                .map(WikiFolder::getName)
+                .orElse(String.valueOf(folderId));
+    }
+
+    private String pageTitle(Long pageId) {
+        if (pageId == null) {
+            return null;
+        }
+        return wikiPageRepository.findById(pageId)
+                .map(WikiPage::getTitle)
+                .orElse(String.valueOf(pageId));
     }
 
     @Transactional
@@ -283,6 +357,11 @@ public class WikiPageService {
         wikiPage.setLastModifiedBy(currentUser.getId());
 
         WikiPage savedWikiPage = wikiPageRepository.save(wikiPage);
+
+        if (!wasPublished) {
+            changeLogService.record(ChangeEntityType.WIKI_PAGE, id, ChangeAction.PUBLISH,
+                    null, null, null, null, null, null, currentUser.getId());
+        }
 
         // Even though the content hasn't changed in this call, publishing is the
         // moment recipients expect to be notified about @mentions.  For pages that
@@ -317,6 +396,8 @@ public class WikiPageService {
             throw new IllegalStateException(
                     "This page is linked as the patent writing guide; unlink it in Patent Settings before deleting");
         }
+        changeLogService.record(ChangeEntityType.WIKI_PAGE, id, ChangeAction.DELETE,
+                null, null, wikiPage.getTitle(), null, wikiPage.getTitle(), null, currentUser.getId());
         wikiPageRepository.deleteById(id);
     }
 

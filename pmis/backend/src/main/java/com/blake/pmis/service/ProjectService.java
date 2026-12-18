@@ -4,16 +4,22 @@ import com.blake.pmis.dto.*;
 import com.blake.pmis.entity.*;
 import com.blake.pmis.entity.enumaration.ProjectPriority;
 import com.blake.pmis.entity.enumaration.ProjectStatus;
+import com.blake.pmis.entity.enumeration.ChangeAction;
+import com.blake.pmis.entity.enumeration.ChangeEntityType;
 import com.blake.pmis.repository.*;
+import com.blake.pmis.util.TextDiffUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
@@ -32,6 +38,7 @@ public class ProjectService {
     private final TeamMemberRepository teamMemberRepository;
     private final ProjectTeamRepository projectTeamRepository;
     private final TeamService teamService;
+    private final ChangeLogService changeLogService;
 
     @Transactional(readOnly = true)
     public List<ProjectDTO> getAllProjects() {
@@ -145,6 +152,15 @@ public class ProjectService {
 
         Project savedProject = projectRepository.save(project);
 
+        Long actorId = currentUser != null ? currentUser.getId() : null;
+        Long initialVersionId = null;
+        if (savedProject.getDescription() != null && !savedProject.getDescription().isBlank()) {
+            initialVersionId = changeLogService.captureVersion(
+                    ChangeEntityType.PROJECT, savedProject.getId(), savedProject.getDescription(), null, actorId);
+        }
+        changeLogService.record(ChangeEntityType.PROJECT, savedProject.getId(), ChangeAction.CREATE,
+                null, null, savedProject.getName(), null, savedProject.getName(), initialVersionId, actorId);
+
         for (Long teamId : teamIds) {
             projectTeamRepository.save(ProjectTeam.builder()
                     .projectId(savedProject.getId())
@@ -216,36 +232,87 @@ public class ProjectService {
     }
 
     @Transactional
-    public ProjectDTO updateProject(Long id, UpdateProjectRequest request) {
+    public ProjectDTO updateProject(Long id, UpdateProjectRequest request, User currentUser) {
         Project existingProject = projectRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Project not found with id: " + id));
+        Long actorId = currentUser != null ? currentUser.getId() : null;
 
         if (request.getName() != null) {
+            String oldName = existingProject.getName();
             existingProject.setName(request.getName());
+            changeLogService.recordField(ChangeEntityType.PROJECT, id, "name",
+                    oldName, request.getName(), actorId);
         }
         if (request.getSummary() != null) {
+            String oldSummary = existingProject.getSummary();
             existingProject.setSummary(request.getSummary());
+            changeLogService.recordField(ChangeEntityType.PROJECT, id, "summary",
+                    oldSummary, request.getSummary(), actorId);
         }
         if (request.getDescription() != null) {
+            String oldDescription = existingProject.getDescription();
+            boolean sameDescription = Objects.equals(oldDescription, request.getDescription());
             existingProject.setDescription(request.getDescription());
+            if (!sameDescription) {
+                if (!changeLogService.hasVersion(ChangeEntityType.PROJECT, id)
+                        && oldDescription != null && !oldDescription.isBlank()) {
+                    changeLogService.captureVersion(ChangeEntityType.PROJECT, id, oldDescription, null, actorId);
+                }
+                Long versionId = changeLogService.captureVersion(
+                        ChangeEntityType.PROJECT, id, request.getDescription(), null, actorId);
+                String diff = TextDiffUtil.diffHtml(oldDescription, request.getDescription());
+                changeLogService.record(ChangeEntityType.PROJECT, id, ChangeAction.UPDATE, "description",
+                        null, null, null, diff, versionId, actorId);
+            }
         }
         if (request.getStatus() != null) {
+            Integer oldStatus = existingProject.getStatus();
             existingProject.setStatus(request.getStatus());
+            changeLogService.recordField(ChangeEntityType.PROJECT, id, "status",
+                    oldStatus == null ? null : String.valueOf(oldStatus),
+                    String.valueOf(request.getStatus()),
+                    oldStatus == null ? null : getStatusLabel(oldStatus),
+                    getStatusLabel(request.getStatus()), actorId);
         }
         if (request.getPriority() != null) {
+            Integer oldPriority = existingProject.getPriority();
             existingProject.setPriority(request.getPriority());
+            changeLogService.recordField(ChangeEntityType.PROJECT, id, "priority",
+                    oldPriority == null ? null : String.valueOf(oldPriority),
+                    String.valueOf(request.getPriority()),
+                    oldPriority == null ? null : getPriorityLabel(oldPriority),
+                    getPriorityLabel(request.getPriority()), actorId);
         }
         if (request.getLeaderId() != null) {
+            Long oldLeaderId = existingProject.getLeaderId();
             existingProject.setLeaderId(request.getLeaderId());
+            if (!Objects.equals(oldLeaderId, request.getLeaderId())) {
+                String oldLeaderName = userName(oldLeaderId);
+                String newLeaderName = userName(request.getLeaderId());
+                changeLogService.record(ChangeEntityType.PROJECT, id, ChangeAction.UPDATE, "leaderId",
+                        oldLeaderName, newLeaderName, oldLeaderName, newLeaderName, null, actorId);
+            }
         }
         if (request.getStartDate() != null) {
+            LocalDate oldStartDate = existingProject.getStartDate();
             existingProject.setStartDate(request.getStartDate());
+            changeLogService.recordField(ChangeEntityType.PROJECT, id, "startDate",
+                    oldStartDate == null ? null : oldStartDate.toString(),
+                    request.getStartDate().toString(), actorId);
         }
         if (request.getEndDate() != null) {
+            LocalDate oldEndDate = existingProject.getEndDate();
             existingProject.setEndDate(request.getEndDate());
+            changeLogService.recordField(ChangeEntityType.PROJECT, id, "endDate",
+                    oldEndDate == null ? null : oldEndDate.toString(),
+                    request.getEndDate().toString(), actorId);
         }
         if (request.getProgress() != null) {
+            Integer oldProgress = existingProject.getProgress();
             existingProject.setProgress(request.getProgress());
+            changeLogService.recordField(ChangeEntityType.PROJECT, id, "progress",
+                    oldProgress == null ? null : oldProgress + "%",
+                    request.getProgress() + "%", actorId);
         }
 
         Project updatedProject = projectRepository.save(existingProject);
@@ -253,10 +320,12 @@ public class ProjectService {
     }
 
     @Transactional
-    public void deleteProject(Long id) {
-        if (!projectRepository.existsById(id)) {
-            throw new RuntimeException("Project not found with id: " + id);
-        }
+    public void deleteProject(Long id, User currentUser) {
+        Project project = projectRepository.findById(id)
+                .orElseThrow(() -> new RuntimeException("Project not found with id: " + id));
+        changeLogService.record(ChangeEntityType.PROJECT, id, ChangeAction.DELETE,
+                null, null, project.getName(), null, project.getName(), null,
+                currentUser != null ? currentUser.getId() : null);
         milestoneRepository.deleteByProjectId(id);
         projectMemberRepository.deleteByProjectId(id);
         projectLabelAssignmentRepository.deleteByProjectId(id);
@@ -290,13 +359,12 @@ public class ProjectService {
     }
 
     @Transactional
-    public void assignLabel(Long projectId, Long labelId) {
+    public void assignLabel(Long projectId, Long labelId, User currentUser) {
         if (!projectRepository.existsById(projectId)) {
             throw new RuntimeException("Project not found with id: " + projectId);
         }
-        if (!labelDefinitionRepository.existsById(labelId)) {
-            throw new RuntimeException("Label not found with id: " + labelId);
-        }
+        LabelDefinition label = labelDefinitionRepository.findById(labelId)
+                .orElseThrow(() -> new RuntimeException("Label not found with id: " + labelId));
         if (projectLabelAssignmentRepository.existsByProjectIdAndLabelId(projectId, labelId)) {
             throw new RuntimeException("Label is already assigned to this project");
         }
@@ -305,18 +373,30 @@ public class ProjectService {
                 .labelId(labelId)
                 .build();
         projectLabelAssignmentRepository.save(assignment);
+        changeLogService.record(ChangeEntityType.PROJECT, projectId, ChangeAction.CREATE, "labels",
+                null, null, null, label.getName(), null,
+                currentUser != null ? currentUser.getId() : null);
     }
 
     @Transactional
-    public void removeLabel(Long projectId, Long labelId) {
+    public void removeLabel(Long projectId, Long labelId, User currentUser) {
         ProjectLabelAssignment assignment = projectLabelAssignmentRepository
                 .findByProjectIdAndLabelId(projectId, labelId)
                 .orElseThrow(() -> new RuntimeException("Label assignment not found"));
         projectLabelAssignmentRepository.delete(assignment);
+        String labelName = labelDefinitionRepository.findById(labelId)
+                .map(LabelDefinition::getName)
+                .orElse(String.valueOf(labelId));
+        changeLogService.record(ChangeEntityType.PROJECT, projectId, ChangeAction.DELETE, "labels",
+                null, null, labelName, null, null,
+                currentUser != null ? currentUser.getId() : null);
     }
 
     @Transactional
-    public void updateLabels(Long projectId, List<Long> labelIds) {
+    public void updateLabels(Long projectId, List<Long> labelIds, User currentUser) {
+        Long actorId = currentUser != null ? currentUser.getId() : null;
+        Map<Long, String> before = currentLabelNames(projectId);
+
         projectLabelAssignmentRepository.deleteByProjectId(projectId);
         if (labelIds != null) {
             for (Long labelId : labelIds) {
@@ -327,6 +407,29 @@ public class ProjectService {
                 projectLabelAssignmentRepository.save(assignment);
             }
         }
+
+        Map<Long, String> after = currentLabelNames(projectId);
+        after.forEach((labelId, name) -> {
+            if (!before.containsKey(labelId)) {
+                changeLogService.record(ChangeEntityType.PROJECT, projectId, ChangeAction.CREATE, "labels",
+                        null, null, null, name, null, actorId);
+            }
+        });
+        before.forEach((labelId, name) -> {
+            if (!after.containsKey(labelId)) {
+                changeLogService.record(ChangeEntityType.PROJECT, projectId, ChangeAction.DELETE, "labels",
+                        null, null, name, null, null, actorId);
+            }
+        });
+    }
+
+    private Map<Long, String> currentLabelNames(Long projectId) {
+        Map<Long, String> result = new LinkedHashMap<>();
+        for (ProjectLabelAssignment assignment : projectLabelAssignmentRepository.findByProjectId(projectId)) {
+            labelDefinitionRepository.findById(assignment.getLabelId())
+                    .ifPresent(label -> result.put(label.getId(), label.getName()));
+        }
+        return result;
     }
 
     @Transactional(readOnly = true)
@@ -351,6 +454,8 @@ public class ProjectService {
                     .primaryFlag(false)
                     .addedBy(user.getId())
                     .build());
+            changeLogService.record(ChangeEntityType.PROJECT, projectId, ChangeAction.CREATE, "teams",
+                    null, null, null, teamIdentifier(teamId), null, user.getId());
         }
 
         List<ProjectTeam> links = projectTeamRepository.findByProjectId(projectId);
@@ -386,6 +491,8 @@ public class ProjectService {
             switchPrimaryTeam(project, links, nextPrimary.getTeamId());
         }
         projectTeamRepository.delete(link);
+        changeLogService.record(ChangeEntityType.PROJECT, projectId, ChangeAction.DELETE, "teams",
+                null, null, teamIdentifier(teamId), null, null, user.getId());
     }
 
     @Transactional
@@ -397,8 +504,26 @@ public class ProjectService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "Team is not linked to this project"));
         List<ProjectTeam> links = projectTeamRepository.findByProjectId(projectId);
+        Long previousPrimaryTeamId = project.getTeamId();
         switchPrimaryTeam(project, links, teamId);
+        changeLogService.recordField(ChangeEntityType.PROJECT, projectId, "primaryTeam",
+                teamIdentifier(previousPrimaryTeamId), teamIdentifier(teamId),
+                user != null ? user.getId() : null);
         return convertToDTO(project);
+    }
+
+    private String userName(Long userId) {
+        if (userId == null) {
+            return null;
+        }
+        return userRepository.findById(userId).map(User::getName).orElse(String.valueOf(userId));
+    }
+
+    private String teamIdentifier(Long teamId) {
+        if (teamId == null) {
+            return null;
+        }
+        return teamRepository.findById(teamId).map(Team::getIdentifier).orElse(String.valueOf(teamId));
     }
 
     private Project findProject(Long id) {

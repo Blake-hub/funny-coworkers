@@ -6,6 +6,8 @@ import com.blake.pmis.entity.IssueComment;
 import com.blake.pmis.entity.IssueFollower;
 import com.blake.pmis.entity.IssueMention;
 import com.blake.pmis.entity.User;
+import com.blake.pmis.entity.enumeration.ChangeAction;
+import com.blake.pmis.entity.enumeration.ChangeEntityType;
 import com.blake.pmis.entity.enumeration.Role;
 import com.blake.pmis.repository.IssueCommentRepository;
 import com.blake.pmis.repository.IssueFollowerRepository;
@@ -38,6 +40,9 @@ public class IssueEngagementService {
     private final IssueFollowerRepository issueFollowerRepository;
     private final IssueMentionRepository issueMentionRepository;
     private final UserRepository userRepository;
+    private final ChangeLogService changeLogService;
+
+    private static final int COMMENT_SNIPPET_LENGTH = 200;
 
     @Transactional(readOnly = true)
     public List<IssueCommentDTO> getComments(Long issueId) {
@@ -62,6 +67,8 @@ public class IssueEngagementService {
                 .content(content)
                 .build());
         storeMentions(issueId, comment.getId(), content);
+        changeLogService.record(ChangeEntityType.ISSUE, issueId, ChangeAction.CREATE, "comment",
+                null, null, null, snippet(content), null, author.getId());
         return toCommentDTO(comment);
     }
 
@@ -74,10 +81,13 @@ public class IssueEngagementService {
         if (!hasVisibleContent(content)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Comment content is required");
         }
+        String previousContent = comment.getContent();
         comment.setContent(content);
         IssueComment saved = issueCommentRepository.save(comment);
         issueMentionRepository.deleteByCommentId(commentId);
         storeMentions(issueId, commentId, content);
+        changeLogService.record(ChangeEntityType.ISSUE, issueId, ChangeAction.UPDATE, "comment",
+                null, null, snippet(previousContent), snippet(content), null, editor.getId());
         return toCommentDTO(saved);
     }
 
@@ -87,6 +97,8 @@ public class IssueEngagementService {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication required");
         }
         IssueComment comment = requireOwnedComment(issueId, commentId, actor);
+        changeLogService.record(ChangeEntityType.ISSUE, issueId, ChangeAction.DELETE, "comment",
+                null, null, snippet(comment.getContent()), null, null, actor.getId());
         issueMentionRepository.deleteByCommentId(commentId);
         issueCommentRepository.delete(comment);
     }
@@ -230,10 +242,23 @@ public class IssueEngagementService {
         if (html == null) {
             return false;
         }
-        String plain = html.replaceAll("<[^>]+>", " ")
+        return !htmlToPlainText(html).isEmpty();
+    }
+
+    private String snippet(String html) {
+        if (html == null) {
+            return null;
+        }
+        String plain = htmlToPlainText(html);
+        return plain.length() <= COMMENT_SNIPPET_LENGTH
+                ? plain
+                : plain.substring(0, COMMENT_SNIPPET_LENGTH) + "…";
+    }
+
+    private String htmlToPlainText(String html) {
+        return html.replaceAll("<[^>]+>", " ")
                 .replace("&nbsp;", " ")
                 .replace('\u00a0', ' ')
                 .trim();
-        return !plain.isEmpty();
     }
 }

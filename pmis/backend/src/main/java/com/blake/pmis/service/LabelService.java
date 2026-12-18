@@ -6,6 +6,9 @@ import com.blake.pmis.entity.IssueLabelAssignment;
 import com.blake.pmis.entity.LabelDefinition;
 import com.blake.pmis.entity.Project;
 import com.blake.pmis.entity.ProjectLabelAssignment;
+import com.blake.pmis.entity.User;
+import com.blake.pmis.entity.enumeration.ChangeAction;
+import com.blake.pmis.entity.enumeration.ChangeEntityType;
 import com.blake.pmis.repository.IssueLabelAssignmentRepository;
 import com.blake.pmis.repository.IssueRepository;
 import com.blake.pmis.repository.LabelDefinitionRepository;
@@ -27,6 +30,7 @@ public class LabelService {
     private final ProjectRepository projectRepository;
     private final IssueLabelAssignmentRepository issueLabelAssignmentRepository;
     private final IssueRepository issueRepository;
+    private final ChangeLogService changeLogService;
 
     @Transactional(readOnly = true)
     public List<LabelDTO> getAllLabels() {
@@ -98,13 +102,12 @@ public class LabelService {
     }
 
     @Transactional
-    public void assignLabelToIssue(Long issueId, Long labelId) {
+    public void assignLabelToIssue(Long issueId, Long labelId, User currentUser) {
         if (!issueRepository.existsById(issueId)) {
             throw new RuntimeException("Issue not found with id: " + issueId);
         }
-        if (!labelDefinitionRepository.existsById(labelId)) {
-            throw new RuntimeException("Label not found with id: " + labelId);
-        }
+        LabelDefinition label = labelDefinitionRepository.findById(labelId)
+                .orElseThrow(() -> new RuntimeException("Label not found with id: " + labelId));
         if (issueLabelAssignmentRepository.existsByIssueIdAndLabelId(issueId, labelId)) {
             return;
         }
@@ -113,24 +116,30 @@ public class LabelService {
                 .labelId(labelId)
                 .build();
         issueLabelAssignmentRepository.save(assignment);
+        changeLogService.record(ChangeEntityType.ISSUE, issueId, ChangeAction.CREATE, "labels",
+                null, null, null, label.getName(), null, currentUser != null ? currentUser.getId() : null);
     }
 
     @Transactional
-    public void removeLabelFromIssue(Long issueId, Long labelId) {
+    public void removeLabelFromIssue(Long issueId, Long labelId, User currentUser) {
         IssueLabelAssignment assignment = issueLabelAssignmentRepository
                 .findByIssueIdAndLabelId(issueId, labelId)
                 .orElseThrow(() -> new RuntimeException("Label assignment not found"));
         issueLabelAssignmentRepository.delete(assignment);
+        String labelName = labelDefinitionRepository.findById(labelId)
+                .map(LabelDefinition::getName)
+                .orElse(String.valueOf(labelId));
+        changeLogService.record(ChangeEntityType.ISSUE, issueId, ChangeAction.DELETE, "labels",
+                null, null, labelName, null, null, currentUser != null ? currentUser.getId() : null);
     }
 
     @Transactional
-    public void assignLabelToProject(Long projectId, Long labelId) {
+    public void assignLabelToProject(Long projectId, Long labelId, User currentUser) {
         if (!projectRepository.existsById(projectId)) {
             throw new RuntimeException("Project not found with id: " + projectId);
         }
-        if (!labelDefinitionRepository.existsById(labelId)) {
-            throw new RuntimeException("Label not found with id: " + labelId);
-        }
+        LabelDefinition label = labelDefinitionRepository.findById(labelId)
+                .orElseThrow(() -> new RuntimeException("Label not found with id: " + labelId));
         if (projectLabelAssignmentRepository.existsByProjectIdAndLabelId(projectId, labelId)) {
             throw new RuntimeException("Label is already assigned to this project");
         }
@@ -139,14 +148,21 @@ public class LabelService {
                 .labelId(labelId)
                 .build();
         projectLabelAssignmentRepository.save(assignment);
+        changeLogService.record(ChangeEntityType.PROJECT, projectId, ChangeAction.CREATE, "labels",
+                null, null, null, label.getName(), null, currentUser != null ? currentUser.getId() : null);
     }
 
     @Transactional
-    public void removeLabelFromProject(Long projectId, Long labelId) {
+    public void removeLabelFromProject(Long projectId, Long labelId, User currentUser) {
         ProjectLabelAssignment assignment = projectLabelAssignmentRepository
                 .findByProjectIdAndLabelId(projectId, labelId)
                 .orElseThrow(() -> new RuntimeException("Label assignment not found"));
         projectLabelAssignmentRepository.delete(assignment);
+        String labelName = labelDefinitionRepository.findById(labelId)
+                .map(LabelDefinition::getName)
+                .orElse(String.valueOf(labelId));
+        changeLogService.record(ChangeEntityType.PROJECT, projectId, ChangeAction.DELETE, "labels",
+                null, null, labelName, null, null, currentUser != null ? currentUser.getId() : null);
     }
 
     private LabelDTO convertToDTO(LabelDefinition label) {

@@ -3,6 +3,8 @@ package com.blake.pmis.service;
 import com.blake.pmis.dto.IssueAttachmentDTO;
 import com.blake.pmis.entity.IssueAttachment;
 import com.blake.pmis.entity.User;
+import com.blake.pmis.entity.enumeration.ChangeAction;
+import com.blake.pmis.entity.enumeration.ChangeEntityType;
 import com.blake.pmis.entity.enumeration.Role;
 import com.blake.pmis.repository.IssueAttachmentRepository;
 import com.blake.pmis.repository.IssueRepository;
@@ -37,6 +39,7 @@ public class IssueAttachmentService {
     private final IssueAttachmentRepository attachmentRepository;
     private final IssueRepository issueRepository;
     private final UserRepository userRepository;
+    private final ChangeLogService changeLogService;
 
     private static final long MAX_FILE_SIZE = 50L * 1024 * 1024; // 50MB per file
     private static final int MAX_ATTACHMENTS_PER_ISSUE = 20;
@@ -96,6 +99,8 @@ public class IssueAttachmentService {
                     .fileType(file.getContentType())
                     .uploadedBy(uploader.getId())
                     .build());
+            changeLogService.record(ChangeEntityType.ISSUE, issueId, ChangeAction.CREATE, "attachment",
+                    null, null, null, saved.getFileName(), null, uploader.getId());
             return toDTO(saved);
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
@@ -116,6 +121,8 @@ public class IssueAttachmentService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only the uploader can delete this attachment");
         }
         attachmentRepository.delete(attachment);
+        changeLogService.record(ChangeEntityType.ISSUE, issueId, ChangeAction.DELETE, "attachment",
+                null, null, attachment.getFileName(), null, null, actor.getId());
         try {
             Files.deleteIfExists(resolveStoredPath(attachment));
         } catch (IOException ignored) {

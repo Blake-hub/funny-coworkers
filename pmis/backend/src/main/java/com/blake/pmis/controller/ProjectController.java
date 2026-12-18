@@ -143,13 +143,13 @@ public class ProjectController {
     @PutMapping("/{id}")
     @Operation(summary = "Update a project")
     public ResponseEntity<ProjectDTO> updateProject(@PathVariable Long id, @Valid @RequestBody UpdateProjectRequest request) {
-        return ResponseEntity.ok(projectService.updateProject(id, request));
+        return ResponseEntity.ok(projectService.updateProject(id, request, getCurrentUser()));
     }
 
     @DeleteMapping("/{id}")
     @Operation(summary = "Delete a project")
     public ResponseEntity<Void> deleteProject(@PathVariable Long id) {
-        projectService.deleteProject(id);
+        projectService.deleteProject(id, getCurrentUser());
         return ResponseEntity.noContent().build();
     }
 
@@ -170,14 +170,14 @@ public class ProjectController {
     @PostMapping("/{id}/labels/{labelId}")
     @Operation(summary = "Assign label to project")
     public ResponseEntity<Void> assignLabel(@PathVariable Long id, @PathVariable Long labelId) {
-        projectService.assignLabel(id, labelId);
+        projectService.assignLabel(id, labelId, getCurrentUser());
         return ResponseEntity.ok().build();
     }
 
     @DeleteMapping("/{id}/labels/{labelId}")
     @Operation(summary = "Remove label from project")
     public ResponseEntity<Void> removeLabel(@PathVariable Long id, @PathVariable Long labelId) {
-        projectService.removeLabel(id, labelId);
+        projectService.removeLabel(id, labelId, getCurrentUser());
         return ResponseEntity.noContent().build();
     }
 
@@ -185,7 +185,7 @@ public class ProjectController {
     @Operation(summary = "Update project labels")
     public ResponseEntity<Void> updateLabels(@PathVariable Long id, @RequestBody java.util.Map<String, List<Long>> request) {
         List<Long> labelIds = request.get("labelIds");
-        projectService.updateLabels(id, labelIds);
+        projectService.updateLabels(id, labelIds, getCurrentUser());
         return ResponseEntity.ok().build();
     }
 }

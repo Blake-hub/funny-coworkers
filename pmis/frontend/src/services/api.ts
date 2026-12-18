@@ -700,14 +700,39 @@ export interface IssueFollowStatus {
   followerCount: number;
 }
 
-export interface IssueChangeLogResponse {
+export type HistoryEntityType = 'ISSUE' | 'PROJECT' | 'WIKI_PAGE';
+
+export interface ChangeLogResponse {
   id: number;
-  fieldChanged: string;
+  entityType: HistoryEntityType;
+  entityId: number;
+  action: 'CREATE' | 'UPDATE' | 'DELETE' | 'PUBLISH';
+  fieldName: string | null;
   oldValue: string | null;
   newValue: string | null;
-  userId: number;
+  oldDisplay: string | null;
+  newDisplay: string | null;
+  versionId: number | null;
+  userId: number | null;
   userName: string | null;
-  timestamp: string;
+  changedAt: string;
+}
+
+export interface HistoryPageResponse {
+  items: ChangeLogResponse[];
+  nextCursor: number | null;
+  hasMore: boolean;
+}
+
+export interface ContentVersionResponse {
+  id: number;
+  entityType: HistoryEntityType;
+  entityId: number;
+  contentHtml: string | null;
+  contentJson: string | null;
+  createdBy: number | null;
+  createdByName: string | null;
+  createdAt: string;
 }
 
 export interface CreateIssueRequest {
@@ -911,10 +936,6 @@ export const issueApi = {
     return fetchApi<LabelResponse[]>(`/issues/${id}/labels`);
   },
 
-  getIssueChanges: async (id: number): Promise<IssueChangeLogResponse[]> => {
-    return fetchApi<IssueChangeLogResponse[]>(`/issues/${id}/changes`);
-  },
-
   addIssueLabel: async (id: number, labelId: number): Promise<void> => {
     return fetchApi<void>(`/issues/${id}/labels/${labelId}`, {
       method: 'POST',
@@ -925,6 +946,25 @@ export const issueApi = {
     return fetchApi<void>(`/issues/${id}/labels/${labelId}`, {
       method: 'DELETE',
     });
+  },
+};
+
+export const historyApi = {
+  getHistory: async (
+    entityType: HistoryEntityType,
+    entityId: number,
+    cursor?: number | null,
+    size: number = 20
+  ): Promise<HistoryPageResponse> => {
+    const params = new URLSearchParams({ size: String(size) });
+    if (cursor) {
+      params.set('cursor', String(cursor));
+    }
+    return fetchApi<HistoryPageResponse>(`/history/${entityType}/${entityId}?${params.toString()}`);
+  },
+
+  getVersion: async (versionId: number): Promise<ContentVersionResponse> => {
+    return fetchApi<ContentVersionResponse>(`/history/versions/${versionId}`);
   },
 };
 

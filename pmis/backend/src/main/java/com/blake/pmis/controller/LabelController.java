@@ -2,6 +2,7 @@ package com.blake.pmis.controller;
 
 import com.blake.pmis.dto.CreateLabelRequest;
 import com.blake.pmis.dto.LabelDTO;
+import com.blake.pmis.entity.User;
 import com.blake.pmis.service.LabelService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -9,6 +10,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -20,6 +22,15 @@ import java.util.List;
 public class LabelController {
 
     private final LabelService labelService;
+
+    private User getCurrentUser() {
+        var authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null) {
+            return null;
+        }
+        Object principal = authentication.getPrincipal();
+        return principal instanceof User ? (User) principal : null;
+    }
 
     @GetMapping
     @Operation(summary = "Get all labels")
@@ -55,14 +66,14 @@ public class LabelController {
     @PostMapping("/{labelId}/projects/{projectId}")
     @Operation(summary = "Assign label to project")
     public ResponseEntity<Void> assignLabelToProject(@PathVariable Long projectId, @PathVariable Long labelId) {
-        labelService.assignLabelToProject(projectId, labelId);
+        labelService.assignLabelToProject(projectId, labelId, getCurrentUser());
         return ResponseEntity.ok().build();
     }
 
     @DeleteMapping("/{labelId}/projects/{projectId}")
     @Operation(summary = "Remove label from project")
     public ResponseEntity<Void> removeLabelFromProject(@PathVariable Long projectId, @PathVariable Long labelId) {
-        labelService.removeLabelFromProject(projectId, labelId);
+        labelService.removeLabelFromProject(projectId, labelId, getCurrentUser());
         return ResponseEntity.noContent().build();
     }
 }

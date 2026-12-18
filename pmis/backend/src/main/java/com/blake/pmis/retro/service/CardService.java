@@ -69,8 +69,11 @@ public class CardService {
                 .orElseThrow(() -> new IllegalArgumentException("Column not found: " + oldColumnId));
         retroAuthService.assertParticipant(column.getBoardId(), currentUser.getId());
         retroAuthService.assertActive(column.getBoardId());
-        // Only the card creator or the board owner can edit
-        retroAuthService.assertCardEditor(column.getBoardId(), currentUser.getId(), card.getCreatorId());
+        // Moving/reordering a card is a board-level action open to every
+        // participant; only editing its content requires creator or owner.
+        if (req.getTitle() != null || req.getDescription() != null) {
+            retroAuthService.assertCardEditor(column.getBoardId(), currentUser.getId(), card.getCreatorId());
+        }
 
         Long oldBoardId = column.getBoardId();
         if (req.getTitle() != null) {

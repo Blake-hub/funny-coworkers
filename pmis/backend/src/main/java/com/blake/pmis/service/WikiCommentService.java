@@ -4,6 +4,8 @@ import com.blake.pmis.dto.CreateWikiCommentRequest;
 import com.blake.pmis.dto.WikiCommentDTO;
 import com.blake.pmis.entity.User;
 import com.blake.pmis.entity.WikiComment;
+import com.blake.pmis.entity.enumeration.ChangeAction;
+import com.blake.pmis.entity.enumeration.ChangeEntityType;
 import com.blake.pmis.repository.UserRepository;
 import com.blake.pmis.repository.WikiCommentRepository;
 import com.blake.pmis.repository.WikiPageRepository;
@@ -23,6 +25,9 @@ public class WikiCommentService {
     private final WikiCommentRepository wikiCommentRepository;
     private final WikiPageRepository wikiPageRepository;
     private final UserRepository userRepository;
+    private final ChangeLogService changeLogService;
+
+    private static final int COMMENT_SNIPPET_LENGTH = 200;
 
     @Transactional(readOnly = true)
     public List<WikiCommentDTO> getCommentsByWikiPageId(Long wikiPageId) {
@@ -52,6 +57,9 @@ public class WikiCommentService {
                 .build();
 
         WikiComment savedComment = wikiCommentRepository.save(comment);
+        changeLogService.record(ChangeEntityType.WIKI_PAGE, savedComment.getWikiPageId(),
+                ChangeAction.CREATE, "comment", null, null, null,
+                snippet(savedComment.getContent()), null, userId);
         log.info("Created wiki comment with id: {}", savedComment.getId());
 
         return convertToDTO(savedComment, user);
@@ -61,8 +69,21 @@ public class WikiCommentService {
     public void deleteComment(Long commentId) {
         WikiComment comment = wikiCommentRepository.findById(commentId)
                 .orElseThrow(() -> new RuntimeException("Wiki comment not found with id: " + commentId));
+        changeLogService.record(ChangeEntityType.WIKI_PAGE, comment.getWikiPageId(),
+                ChangeAction.DELETE, "comment", null, null, snippet(comment.getContent()),
+                null, null, comment.getUserId());
         wikiCommentRepository.delete(comment);
         log.info("Deleted wiki comment with id: {}", commentId);
+    }
+
+    private String snippet(String content) {
+        if (content == null) {
+            return null;
+        }
+        String plain = content.trim();
+        return plain.length() <= COMMENT_SNIPPET_LENGTH
+                ? plain
+                : plain.substring(0, COMMENT_SNIPPET_LENGTH) + "…";
     }
 
     private WikiCommentDTO convertToDTO(WikiComment comment) {

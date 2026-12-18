@@ -891,3 +891,14 @@ mark.search-highlight-first {
   border-radius: 2px;
   padding: 0 2px;
 }
+
+/* Inline diff rendered by the change history */
+.diff-preview del {
+  color: #9ca3af;
+  text-decoration: line-through;
+}
+.diff-preview ins {
+  color: #1d4ed8;
+  background-color: #eff6ff;
+  text-decoration: none;
+}

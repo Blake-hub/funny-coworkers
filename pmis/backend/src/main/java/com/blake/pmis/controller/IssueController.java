@@ -5,7 +5,6 @@ import com.blake.pmis.dto.CreateIssueDTO;
 import com.blake.pmis.dto.CreateIssueLinkRequest;
 import com.blake.pmis.dto.IssueAttachmentDTO;
 import com.blake.pmis.dto.IssueCommentDTO;
-import com.blake.pmis.dto.IssueChangeLogDTO;
 import com.blake.pmis.dto.IssueDTO;
 import com.blake.pmis.dto.IssueFollowStatusDTO;
 import com.blake.pmis.dto.IssueKeyResolutionDTO;
@@ -134,7 +133,7 @@ public class IssueController {
     @DeleteMapping("/{id}")
     @Operation(summary = "Delete an issue")
     public ResponseEntity<Void> deleteIssue(@PathVariable Long id) {
-        issueService.deleteIssue(id);
+        issueService.deleteIssue(id, getCurrentUser());
         return ResponseEntity.ok().build();
     }
 
@@ -147,7 +146,7 @@ public class IssueController {
         Integer sortOrder = request.get("sortOrder") != null
             ? ((Number) request.get("sortOrder")).intValue()
             : null;
-        return ResponseEntity.ok(issueService.updateIssueStatus(id, statusId, sortOrder));
+        return ResponseEntity.ok(issueService.updateIssueStatus(id, statusId, sortOrder, getCurrentUser()));
     }
 
     @PutMapping("/{id}/order")
@@ -242,21 +241,15 @@ public class IssueController {
     @PostMapping("/{id}/labels/{labelId}")
     @Operation(summary = "Attach a label to an issue")
     public ResponseEntity<Void> addIssueLabel(@PathVariable Long id, @PathVariable Long labelId) {
-        labelService.assignLabelToIssue(id, labelId);
+        labelService.assignLabelToIssue(id, labelId, getCurrentUser());
         return ResponseEntity.status(HttpStatus.CREATED).build();
     }
 
     @DeleteMapping("/{id}/labels/{labelId}")
     @Operation(summary = "Detach a label from an issue")
     public ResponseEntity<Void> removeIssueLabel(@PathVariable Long id, @PathVariable Long labelId) {
-        labelService.removeLabelFromIssue(id, labelId);
+        labelService.removeLabelFromIssue(id, labelId, getCurrentUser());
         return ResponseEntity.noContent().build();
-    }
-
-    @GetMapping("/{id}/changes")
-    @Operation(summary = "List the change history of an issue")
-    public ResponseEntity<List<IssueChangeLogDTO>> getIssueChanges(@PathVariable Long id) {
-        return ResponseEntity.ok(issueService.getChangeLogs(id));
     }
 
     @GetMapping("/{id}/attachments")
